@@ -1643,7 +1643,7 @@ fn offer_dlss(picked: bool) {
     }
 }
 
-/// Runs the AMD fetcher: AMD's FSR 3 files from AMD's GitHub into `to`.
+/// Runs the AMD fetcher: AMD's FSR 3 frame generation and FSR 4 upscaler files from AMD's GitHub into `to`.
 fn fetch_fsr(to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
     let script = to.join("get-amd-fsr.ps1");

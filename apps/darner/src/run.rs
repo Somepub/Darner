@@ -447,6 +447,9 @@ pub fn run(
     );
     if pc_fsr {
         println!("upscaling      PC FidelityFX; experimental FSR 4 frame generation {}", if pc_fg4 { "requested" } else { "off" });
+        if let Some(mode) = upscaler {
+            darner_hle::streamline::host_upscale_mode(mode);
+        }
     }
     if let Some(why) = changed {
         println!("upscaling      {why}");

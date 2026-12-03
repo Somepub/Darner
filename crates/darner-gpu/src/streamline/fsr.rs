@@ -307,6 +307,11 @@ static FFX: OnceLock<Ffx> = OnceLock::new();
 /// Our swap chain is FidelityFX's frame interpolation swap chain.
 static SWAP_CHAIN: AtomicBool = AtomicBool::new(false);
 static ML_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// AMD's name for the frame generation provider behind the last context made
+/// (such as "4.0.2" or "3.1.6"), for the F3 panel.
+static GENERATOR: Mutex<Option<String>> = Mutex::new(None);
+/// FSR 4 frame generation was asked for and left off for an HDR swap chain.
+static HDR_REFUSED: AtomicBool = AtomicBool::new(false);
 static GENERATED_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 /// Frame generation ran on the last present.
 static ON: AtomicBool = AtomicBool::new(false);
@@ -373,6 +378,16 @@ pub(crate) fn loaded() -> bool {
 
 pub(crate) fn ml_active() -> bool {
     ML_ACTIVE.load(Acquire)
+}
+
+/// Whether FSR 4 frame generation was left off for an HDR swap chain.
+pub(crate) fn hdr_refused() -> bool {
+    HDR_REFUSED.load(Relaxed)
+}
+
+/// The frame generation provider's version, where AMD said which.
+pub(crate) fn generator_version() -> Option<String> {
+    GENERATOR.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// `DARNER_FIDELITYFX_DIR`, or a `fidelityfx` folder beside our exe.
@@ -481,15 +496,20 @@ fn provider(query: Query, device: &ID3D12Device, effect: u64, wanted: &[u8]) -> 
 }
 
 fn active_provider(query: Query, context: &mut Context, id: u64, version: &[u8]) -> bool {
+    provider_of(query, context).is_some_and(|(active, name)| active == id && name.as_bytes() == version)
+}
+
+/// The provider behind a live context: its ID and AMD's name for it.
+fn provider_of(query: Query, context: &mut Context) -> Option<(u64, String)> {
     let mut asked = ProviderVersion {
         header: Header::new(GET_PROVIDER_VERSION), id: 0, name: std::ptr::null(),
     };
     // SAFETY: a live context slot and a writable version descriptor.
-    if unsafe { query(context, &mut asked.header) } != OK || asked.id != id || asked.name.is_null() {
-        return false;
+    if unsafe { query(context, &mut asked.header) } != OK || asked.name.is_null() {
+        return None;
     }
     // SAFETY: the query returned a static, nul-terminated name.
-    unsafe { CStr::from_ptr(asked.name) }.to_bytes() == version
+    Some((asked.id, unsafe { CStr::from_ptr(asked.name) }.to_string_lossy().into_owned()))
 }
 
 /// Whether the title's upscalings are to be noted for us: the DLLs are in,
@@ -531,6 +551,7 @@ pub(crate) fn swap_chain(
     hwnd: HWND,
     desc: &DXGI_SWAP_CHAIN_DESC1,
 ) -> Option<IDXGISwapChain3> {
+    HDR_REFUSED.store(false, Relaxed);
     let ffx = FFX.get()?;
     if super::FG_READY.load(Acquire) {
         tracing::info!("FSR 3 frame generation stays off: DLSS Frame Generation runs on this card");
@@ -558,6 +579,7 @@ pub(crate) fn swap_chain(
             }
             Some(_) if desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM => {
                 tracing::warn!(format = desc.Format.0, "FSR 4 frame generation: only the donor's SDR swap-chain format is supported; using ordinary presents");
+                HDR_REFUSED.store(true, Relaxed);
                 return None;
             }
             selected => selected,
@@ -1071,6 +1093,7 @@ fn create_context(
         }
         tracing::info!("FSR 4 frame generation: FidelityFX confirmed generator provider 4.0.2");
     }
+    *GENERATOR.lock().unwrap_or_else(|e| e.into_inner()) = ffx.query.and_then(|query| provider_of(query, &mut context)).map(|(_, name)| name);
     Some(context)
 }
 

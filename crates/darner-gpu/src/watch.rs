@@ -5793,7 +5793,61 @@ pub fn title_memory_remapped(at: usize, len: usize) {
 /// end at once (`crate::descriptor::host::remapped_gathered`). Everything
 /// else they do is done at once, as without it.
 pub fn title_memory_notes_gathered<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(windows)]
+    let _freed = FreedGathered::begin();
     crate::descriptor::host::remapped_gathered(f)
+}
+
+/// Runs `f`, a page-mapping copy of the runtime's (`CopyPageMappingsBatchX`,
+/// with or without `DARNER_MAP_ONCE`): the ranges [`title_memory_unmapping`]
+/// is told in it leave the ray tracing's tables once, at its end, before the
+/// call returns to the title (`crate::hwrt::freed_gathered`).
+pub fn title_memory_freed_gathered<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(windows)]
+    let _freed = FreedGathered::begin();
+    f()
+}
+
+#[cfg(windows)]
+thread_local! {
+    /// While [`title_memory_notes_gathered`] runs on this thread (how deep),
+    /// the ranges [`title_memory_unmapping`] was told, for the ray tracing's
+    /// tables at its end at once (`crate::hwrt::freed_gathered`).
+    static FREED: std::cell::RefCell<(usize, Vec<(u64, u64)>)> = const { std::cell::RefCell::new((0, Vec::new())) };
+}
+
+/// [`FREED`] for the time it lives; the outermost hands the ranges to the
+/// ray tracing as it goes, after the copy's changes and before its call
+/// returns to the title.
+#[cfg(windows)]
+struct FreedGathered(bool);
+
+#[cfg(windows)]
+impl FreedGathered {
+    fn begin() -> Self {
+        let on = crate::hwrt::freed_gathered();
+        if on {
+            FREED.with(|f| f.borrow_mut().0 += 1);
+        }
+        Self(on)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for FreedGathered {
+    fn drop(&mut self) {
+        if !self.0 {
+            return;
+        }
+        let freed = FREED.with(|f| {
+            let mut f = f.borrow_mut();
+            f.0 -= 1;
+            if f.0 == 0 { std::mem::take(&mut f.1) } else { Vec::new() }
+        });
+        if !freed.is_empty() {
+            crate::hwrt::title_memory_freed_many(&freed);
+        }
+    }
 }
 
 /// The runtime is about to unmap title memory `[at, at + len)`: it is
@@ -5811,8 +5865,20 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
     }
     crate::texback::remapped(at, len);
     crate::readwatch::remapped(at, len);
+    // Inside a page-mapping copy: at its end, with the rest of its ranges.
     #[cfg(windows)]
-    crate::hwrt::title_memory_freed(at, len);
+    if len != 0
+        && !FREED.with(|f| {
+            let mut f = f.borrow_mut();
+            let inside = f.0 > 0;
+            if inside {
+                f.1.push((at as u64, len as u64));
+            }
+            inside
+        })
+    {
+        crate::hwrt::title_memory_freed(at, len);
+    }
     let mut g = title_memory_changed(at, len);
     if CHANGING.get().0 && len != 0 {
         CHANGING.set((true, true));

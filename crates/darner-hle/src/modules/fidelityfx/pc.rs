@@ -263,7 +263,7 @@ pub(super) fn create(
             }),
         );
     // Which upscaler AMD's DLL chose for this card (FSR 4 on RDNA 4, FSR 3.1
-    // elsewhere): the log is the only place that says (port of RB-404/VIctory-NVIDIA-AMD 0061fa29).
+    // elsewhere): logged, and shown in the F3 panel (port of RB-404/VIctory-NVIDIA-AMD 0061fa29).
     let provider = provider_version(api, context);
     tracing::info!(
         render = ?asked.max_render,
@@ -271,6 +271,7 @@ pub(super) fn create(
         provider = provider.as_deref().unwrap_or("?"),
         "PC FidelityFX upscaler created"
     );
+    streamline::host_upscaler_made(provider);
     OK
 }
 

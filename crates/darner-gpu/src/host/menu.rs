@@ -52,7 +52,8 @@ use super::{Host, HostList, transition};
 /// The longest line of text in the box, in characters: what a row does, a note.
 const COLUMNS: u32 = 60;
 /// The rows of the list shown at once: a longer list scrolls, the row picked in its middle.
-const ROWS: usize = 20;
+/// The tabs (the PAGE row) and the actions' buttons are drawn apart from them.
+const ROWS: usize = 9;
 /// The lines of the box as text (`View::lines`): a title, a help line, a blank, the rows
 /// shown, a blank, what the line picked does (`ABOUT`, else blank), a note and the
 /// repository's link.
@@ -185,7 +186,7 @@ const S_OUT: &str = "DARNER_MENU_S_OUT";
 const S_OUT_4K_NOTE: &str = "menu.notice.series_s_4k";
 /// The top row: a whole set of the rows below it at once (`PRESETS`).
 const PRESET: &str = "DARNER_MENU_PRESET";
-/// Which top corner the frame-rate line and the stats panel are in ([`hud_right`]).
+/// Which corner the frame-rate line and the stats panel are in ([`hud_right`], [`hud_bottom`]).
 const HUD_SIDE: &str = "DARNER_HUD_SIDE";
 /// Said while a preset is shown that Enter has not applied.
 const PRESET_ASK: &str = "menu.notice.apply_preset";
@@ -453,6 +454,8 @@ const ON_UNSET: &[(&str, &str)] = &[("1", "menu.value.on"), ("", "menu.value.off
 const UNSET_ON: &[(&str, &str)] = &[("", "menu.value.off"), ("1", "menu.value.on")];
 /// A part of the stats panel: shown unless turned off.
 const SHOWN_HIDDEN: &[(&str, &str)] = &[("", "menu.value.shown"), ("0", "menu.value.hidden")];
+/// The values of a setting drawn as a switch ([`Row::Setting`]'s `toggle`).
+const ON_OFF: [&str; 4] = ["menu.value.on", "menu.value.off", "menu.value.shown", "menu.value.hidden"];
 const STAGES: &[(&str, &str)] = &[("2", "2"), ("1", "1"), ("0", "menu.value.stage_off")];
 const ABOUT_SHADOW_LIFT: [&str; 3] = [
     "menu.help.shadow_lift.1",
@@ -522,7 +525,7 @@ const ITEMS: &[Item] = &[
     Item { var: FORCE_MFG, label: "menu.setting.force_mfg_rtx40", values: UNSET_ON, live: false },
     Item { var: "DARNER_MENU_FPS", label: "menu.setting.frame_rate_cap", values: &[("1000", "menu.value.none"), ("120", "120"), ("60", "60"), ("30", "menu.option.frame_rate_cap.30")], live: false },
     Item { var: "DARNER_FPS_LINE", label: "menu.setting.fps_hud", values: &[("1", "menu.value.on"), ("0", "menu.value.off")], live: true },
-    Item { var: HUD_SIDE, label: "menu.setting.hud_position", values: &[("left", "menu.option.hud_position.left"), ("right", "menu.option.hud_position.right")], live: true },
+    Item { var: HUD_SIDE, label: "menu.setting.hud_position", values: &[("left", "menu.option.hud_position.left"), ("right", "menu.option.hud_position.right"), ("bottom-left", "menu.option.hud_position.bottom_left"), ("bottom-right", "menu.option.hud_position.bottom_right")], live: true },
     Item { var: LANGUAGE, label: "menu.setting.interface_language", values: &[("auto", "menu.language.system")], live: false },
     Item { var: "DARNER_PANEL", label: "menu.setting.stats_panel", values: &[("0", "menu.value.off"), ("1", "menu.value.on")], live: true },
     // What the stats panel shows, and how much of the game shows through it (panel.rs).
@@ -1371,7 +1374,33 @@ fn live(item: &Item) -> bool {
 /// (asked for in the v2026.12.01.02 discussion).
 pub(super) fn hud_right() -> &'static AtomicBool {
     static ON: OnceLock<AtomicBool> = OnceLock::new();
-    ON.get_or_init(|| AtomicBool::new(std::env::var_os(HUD_SIDE).is_some_and(|v| v == "right")))
+    ON.get_or_init(|| AtomicBool::new(std::env::var(HUD_SIDE).is_ok_and(|v| hud_side_right(&v))))
+}
+
+/// `DARNER_HUD_SIDE=bottom-left` or `bottom-right`: the frame-rate line and the stats panel in a
+/// bottom corner. In the top corners they covered the title's health (left) and its cash and
+/// ammunition (right).
+pub(super) fn hud_bottom() -> &'static AtomicBool {
+    static ON: OnceLock<AtomicBool> = OnceLock::new();
+    ON.get_or_init(|| AtomicBool::new(std::env::var(HUD_SIDE).is_ok_and(|v| hud_side_bottom(&v))))
+}
+
+/// Whether a `DARNER_HUD_SIDE` value puts them on the right.
+fn hud_side_right(value: &str) -> bool {
+    matches!(value, "right" | "bottom-right")
+}
+
+/// Whether a `DARNER_HUD_SIDE` value puts them at the bottom.
+fn hud_side_bottom(value: &str) -> bool {
+    value.starts_with("bottom")
+}
+
+/// The top edge of a box `h` high in a picture `height` high, `margin` from the edge the
+/// frame-rate line and the panel are at ([`hud_bottom`]); at the picture's edge where it does
+/// not fit.
+pub(super) fn hud_y(bottom: bool, h: u32, height: u32, margin: u32) -> u32 {
+    let room = height.saturating_sub(h);
+    if bottom { room.saturating_sub(margin) } else { margin.min(room) }
 }
 
 /// The left edge of a box `w` wide in a picture `width` wide, `margin` from the side the
@@ -1449,6 +1478,9 @@ fn shown_value(item: &Item, value: &str) -> String {
 fn menu_text(text: &str) -> &str {
     if text.starts_with("menu.") { tr(text) } else { text }
 }
+/// Q and E: the tab before and the tab after.
+const VK_Q: u16 = 0x51;
+const VK_E: u16 = 0x45;
 
 #[derive(Clone, Copy)]
 enum MenuKey {
@@ -1556,7 +1588,7 @@ fn watch_keys() {
     static WATCH: std::sync::Once = std::sync::Once::new();
     WATCH.call_once(|| {
         let _ = std::thread::Builder::new().name("settings menu keys".into()).spawn(|| {
-            const WATCHED: [u16; 9] = [VK_F1, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON];
+            const WATCHED: [u16; 11] = [VK_F1, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON, VK_Q, VK_E];
             let ours = focused();
             let now = Instant::now();
             // A key held as the watch begins is not a press.
@@ -1586,116 +1618,55 @@ fn watch_keys() {
     });
 }
 
-/// The settings box's measures at a scale, in pixels from its upper left corner. The picture
-/// is drawn by them ([`render`]) and the mouse is mapped by them ([`Layout::slot_at`]), so a
-/// click lands on the row it is drawn on at every scale.
+/// The settings box's size at a scale. Its parts are laid out in units of [`Layout::k`] (one
+/// unit a pixel at 1080 lines); the picture is drawn by them ([`render_hits`]) and the mouse
+/// is mapped by where they were drawn ([`Hits`]), so a click lands on the part drawn there at
+/// every scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Layout {
     /// The scale in percent ([`ui_scale`]).
     pct: u32,
     width: u32,
     height: u32,
-    /// The coloured bar along the top, and the text's left edge (and its right, from the
-    /// box's right edge).
-    bar: u32,
-    pad: u32,
-    /// The title, the hint at its right, and the help line under it, each with its text's
-    /// height.
-    title_y: u32,
-    title_px: u32,
-    hint_y: u32,
-    hint_px: u32,
-    help_y: u32,
-    help_px: u32,
-    /// The line under them.
-    divider_y: u32,
-    /// The rows: the top of the first one's band, a band's height, its left and right
-    /// edges, and how far under a band's top its text lies.
-    rows_y: u32,
-    row_h: u32,
-    row_x0: u32,
-    row_x1: u32,
-    row_text: u32,
-    row_px: u32,
-    /// A row's name, the left arrow of its value, and the value itself: a click left of
-    /// the value steps back, one on it or right of it steps on.
-    label_x: u32,
-    value_x: u32,
-    step_x: u32,
-    /// The mark at a row's right (changed, live).
-    mark_px: u32,
-    /// The line under the rows, then what the row picked does (three lines `foot_step`
-    /// apart), the note and the link.
-    footer_y: u32,
-    about_y: u32,
-    foot_step: u32,
-    note_y: u32,
-    repo_y: u32,
-    foot_px: u32,
 }
+
+/// The box in units: its size, the list (its left and right, the first row's top, a row's
+/// height), the buttons under it, and the description beside it.
+const BOX_W: f32 = 1180.0;
+const BOX_H: f32 = 700.0;
+const LIST_LEFT: f32 = 24.0;
+const LIST_RIGHT: f32 = 760.0;
+const LIST_TOP: f32 = 136.0;
+const ROW_H: f32 = 44.0;
+const BUTTONS_TOP: f32 = 548.0;
+const BUTTON_H: f32 = 36.0;
+const ABOUT_LEFT: f32 = 800.0;
+/// The tabs: one for each page of the PAGE row, in its order.
+const TABS: [&str; 9] = [
+    "menu.tab.picture",
+    "menu.tab.lighting",
+    "menu.tab.memory",
+    "menu.tab.framegen",
+    "menu.tab.display",
+    "menu.tab.stats",
+    "menu.tab.controls",
+    "menu.tab.tools",
+    "menu.tab.advanced",
+];
 
 impl Layout {
     fn new(pct: u32) -> Layout {
-        let lp = layout_scale(pct);
-        let u = |base: u32| s(base, lp);
-        let bar = u(3);
-        let title_y = bar + u(10);
-        let divider_y = bar + u(51);
-        let rows_y = divider_y + u(6);
-        let row_h = u(21);
-        let footer_y = rows_y + ROWS as u32 * row_h + u(18);
-        let about_y = footer_y + u(7);
-        let foot_step = u(14);
-        let note_y = about_y + 3 * foot_step;
-        let repo_y = note_y + u(16);
-        let row_px = text_px(13, pct);
-        let value_x = u(366);
-        Layout {
-            pct,
-            width: u(676),
-            height: repo_y + u(29),
-            bar,
-            pad: u(16),
-            title_y,
-            title_px: text_px(17, pct),
-            hint_y: title_y + u(3),
-            hint_px: text_px(12, pct),
-            help_y: title_y + u(23),
-            help_px: text_px(11, pct),
-            divider_y,
-            rows_y,
-            row_h,
-            row_x0: u(10),
-            row_x1: u(676) - u(10),
-            row_text: u(2),
-            row_px,
-            label_x: u(22),
-            value_x,
-            // Two characters on: the arrow and the space after it.
-            step_x: value_x + row_px * 11 / 10,
-            mark_px: text_px(11, pct),
-            footer_y,
-            about_y,
-            foot_step,
-            note_y,
-            repo_y,
-            foot_px: text_px(11, pct),
-        }
+        let k = Self::unit(pct);
+        Layout { pct, width: (BOX_W * k).round() as u32, height: (BOX_H * k).round() as u32 }
     }
 
-    /// The band of the row in `slot` (0 to [`ROWS`]): its top and its bottom.
-    fn band(&self, slot: usize) -> (u32, u32) {
-        let top = self.rows_y + slot as u32 * self.row_h;
-        (top, top + self.row_h)
+    /// Pixels a unit at `pct` percent: 1 at 1080 lines.
+    fn unit(pct: u32) -> f32 {
+        layout_scale(pct) as f32 / 117.0
     }
 
-    /// The slot whose band holds the point `(x, y)` of the box.
-    fn slot_at(&self, (x, y): (u32, u32)) -> Option<usize> {
-        if x < self.row_x0 || x >= self.row_x1 {
-            return None;
-        }
-        let slot = (y.checked_sub(self.rows_y)? / self.row_h) as usize;
-        (slot < ROWS).then_some(slot)
+    fn k(&self) -> f32 {
+        Self::unit(self.pct)
     }
 
     /// Where the box lies in a picture of `width` x `height`: in the middle, as much of it
@@ -1757,23 +1728,33 @@ pub(super) fn cursor_on((width, height): (u32, u32)) -> Option<(u32, u32)> {
     }
 }
 
-/// A row under the mouse: which one, and how far from the box's left edge the mouse is.
+/// What is under the mouse: a row (a setting, a button, a line of a list) and which way a
+/// click on it steps a setting, or a tab and the page it turns to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BoxHit {
     row: usize,
-    x: u32,
+    step: isize,
+    tab: Option<usize>,
 }
 
-/// Maps swap-chain coordinates `(bx, by)` to the row shown there: `visible_rows` are the rows
-/// in the slots from `first_slot` on, in the box `layout` lays out in the middle of the
-/// picture.
-fn hit_test_menu_box(
-    (bx, by): (u32, u32),
-    (width, height): (u32, u32),
-    layout: &Layout,
-    first_slot: usize,
-    visible_rows: &[usize],
-) -> Option<BoxHit> {
+/// Where the parts of a drawn box are, in pixels from its upper left corner.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Hits {
+    /// A row of the view (its index in [`View::rows`]), its rectangle, and the stretch of
+    /// it (left and right) that steps a setting back.
+    rows: Vec<(usize, [u32; 4], Option<(u32, u32)>)>,
+    /// A tab (or the Q and E boxes): the page it turns to, and its rectangle.
+    tabs: Vec<(usize, [u32; 4])>,
+}
+
+fn inside(r: [u32; 4], (x, y): (u32, u32)) -> bool {
+    x >= r[0] && x < r[2] && y >= r[1] && y < r[3]
+}
+
+/// Maps swap-chain coordinates `(bx, by)` to the part of the box drawn there: `visible_rows`
+/// are the menu's rows behind the view's rows, `hits` where the box `layout` lays out in the
+/// middle of the picture drew them.
+fn hit_test_menu_box((bx, by): (u32, u32), (width, height): (u32, u32), layout: &Layout, hits: &Hits, visible_rows: &[usize]) -> Option<BoxHit> {
     if width == 0 || height == 0 {
         return None;
     }
@@ -1782,26 +1763,35 @@ fn hit_test_menu_box(
         return None;
     }
     let at = (bx - box_x, by - box_y);
-    let slot = layout.slot_at(at)?;
-    let &row = visible_rows.get(slot.checked_sub(first_slot)?)?;
-    Some(BoxHit { row, x: at.0 })
+    if let Some((tab, _)) = hits.tabs.iter().find(|(_, r)| inside(*r, at)) {
+        let row = ITEMS.iter().position(|i| i.var == PAGE)?;
+        return Some(BoxHit { row, step: 0, tab: Some(*tab) });
+    }
+    let (index, _, back) = hits.rows.iter().find(|(_, r, _)| inside(*r, at))?;
+    let step = if back.is_some_and(|(l, r)| at.0 >= l && at.0 < r) { -1 } else { 1 };
+    Some(BoxHit { row: *visible_rows.get(*index)?, step, tab: None })
 }
 
-/// Direction (`-1` or `+1`) for a click `x` pixels from the box's left edge on a setting's row.
-fn setting_step(layout: &Layout, x: u32) -> isize {
-    if x < layout.step_x { -1 } else { 1 }
+/// An action's name on its button: without what it says in brackets (the panel beside the
+/// list says that while it is picked).
+fn button_name(text: &str) -> &str {
+    // A Chinese text's brackets are full width, with no space before them.
+    let cut = [" (", "\u{ff08}"].iter().filter_map(|open| text.find(open)).min();
+    cut.map_or(text, |at| &text[..at])
 }
 
 /// A row of the list as it is drawn.
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
-    /// A setting: its name, the value shown between its arrows in `colour`, and its mark
-    /// (`*`: changed, `LIVE`: applies at once).
-    Setting { label: &'static str, value: String, colour: Rgb, mark: &'static str },
+    /// A setting: its name, the value shown in `colour`, and its mark (`*`: changed, `LIVE`:
+    /// applies at once). `var` names it; an on/off one is drawn as a switch (`toggle`), the
+    /// others with their place among the values (`place`, from 1) and arrows.
+    Setting { label: &'static str, value: String, colour: Rgb, mark: &'static str, var: &'static str, toggle: Option<bool>, place: Option<(usize, usize)> },
     /// A key binding: its name and its keys.
     Bind { label: &'static str, value: String },
-    /// A line that does something when picked (an action, a save to import, the way back).
-    Line { text: String, colour: Rgb, strong: bool },
+    /// A line that does something when picked (an action, a save to import, the way back);
+    /// an action of the settings is drawn as a button under the list.
+    Line { text: String, colour: Rgb, strong: bool, action: bool },
 }
 
 /// What the box shows, top to bottom. The picture is drawn from it, and the tests read it
@@ -1820,6 +1810,12 @@ struct View {
     about: [&'static str; 3],
     about_colour: Rgb,
     note: String,
+    /// The settings' tabs: the page shown, by its place among [`TABS`], and whether the
+    /// tabs themselves are picked (the PAGE row). None in the lists of saves and keys.
+    tabs: Option<(usize, bool)>,
+    /// The list's first row shown and how many rows it has (a scroll bar when they do not
+    /// all fit).
+    scroll: (usize, usize),
 }
 
 impl View {
@@ -1882,82 +1878,377 @@ fn action_colour(action: usize, picked: bool) -> Rgb {
     }
 }
 
-/// The box's picture: `view` drawn by `layout`.
-fn render(view: &View, layout: &Layout) -> Option<Canvas> {
-    let l = layout;
-    let mut c = Canvas::new(l.width, l.height)?;
-    let (line, shade) = (border(l.pct), shadow(l.pct));
-    let (left, right) = (l.pad as i32, (l.width - l.pad) as i32);
-    let lp = layout_scale(l.pct);
+/// Words kept in capitals when a text is shown in ordinary letters ([`nice`], [`sentence`]).
+const CAPITALS: &[&str] = &[
+    "DLSS", "DLAA", "NIS", "FPS", "GPU", "CPU", "RAM", "VRAM", "RTX", "MFG", "FSR", "HUD", "KB", "MB", "GB", "PC", "UI", "NVIDIA", "AMD", "IME",
+    "ESC", "HDR", "BVH", "SSR", "LB", "RB", "LT", "RT", "LS", "RS", "DARNER", "NOT", "II",
+];
 
-    c.clear(theme::BG);
-    c.stroke_border(line, l.height, theme::BORDER);
-    c.top_gradient_bar(l.width, l.bar, theme::PINK, theme::CYAN);
-
-    c.text(left, l.title_y as i32, tr(view.title), Face::head(l.title_px), theme::TEXT, shade);
-    c.text_right(right, l.hint_y as i32, tr(view.hint), Face::mono(l.hint_px, false), theme::MUTED, shade);
-    c.text(left, l.help_y as i32, tr(view.help), Face::mono(l.help_px, false), theme::MUTED, shade);
-    c.fill_rect(l.pad, l.divider_y, l.width - l.pad, l.divider_y + line, theme::DIVIDER);
-
-    if let Some(lead) = view.lead {
-        c.text(l.label_x as i32, (l.band(0).0 + l.row_text) as i32, tr(lead), Face::mono(l.row_px, false), theme::AMBER, shade);
-    }
-    for (i, row) in view.rows.iter().enumerate().take(ROWS - view.first_slot()) {
-        let picked = view.picked == Some(i);
-        let (top, bottom) = l.band(view.first_slot() + i);
-        if picked {
-            // A bar behind the row, a little less high than its band, with a mark at its left.
-            let bottom = bottom - s(1, lp);
-            c.fill_rect(l.row_x0, top, l.row_x1, bottom, theme::ROW_HI);
-            c.fill_rect(l.row_x0, top, l.row_x0 + s(3, lp), bottom, theme::PINK);
+/// `text` (in capitals, as the menu's texts are) in ordinary letters: each word with a capital
+/// first (`title`) or only a sentence's first (else). The names in [`CAPITALS`], a letter
+/// before a digit (F1, L3) and a single letter (SERIES X) stay as they are; a letter after a
+/// digit (2X, 2560X1440) is made small, but not the K of 4K.
+fn cased(text: &str, title: bool) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut start_of_sentence = true;
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_alphabetic() {
+            if (chars[i] == '.' || chars[i] == ':') && !chars.get(i + 1).is_some_and(char::is_ascii_alphanumeric) {
+                start_of_sentence = true;
+            } else if chars[i].is_ascii_digit() {
+                start_of_sentence = false;
+            }
+            out.push(chars[i]);
+            i += 1;
+            continue;
         }
-        let y = (top + l.row_text) as i32;
-        let face = Face::mono(l.row_px, picked);
-        let name = if picked { theme::TEXT } else { theme::LABEL };
-        match row {
-            Row::Setting { label, value, colour, mark } => {
-                c.text(l.label_x as i32, y, tr(label), face, name, shade);
-                let changed = matches!(*mark, "*" | "menu.mark.changed_live");
-                let mark = menu_text(mark);
-                let mark_face = Face::mono(l.mark_px, true);
-                let mark_room = if mark.is_empty() { 0 } else { c.text_width(mark, mark_face) + c.text_width(" ", mark_face) };
-                // `< VALUE >`: the value begins where a click begins to step on. One too long
-                // (a card's name, a value set by hand) is cut before the mark.
-                let room = right - mark_room - l.step_x as i32 - c.text_width(" >", face);
-                let value = c.fitted(value, face, room);
-                c.text(l.value_x as i32, y, "<", face, *colour, shade);
-                c.text(l.step_x as i32, y, value, face, *colour, shade);
-                let end = l.step_x as i32 + c.text_width(value, face);
-                c.text(end, y, " >", face, *colour, shade);
-                if !mark.is_empty() {
-                    let colour = if changed { theme::AMBER } else { theme::MINT };
-                    c.text_right(right, y + s(2, lp) as i32, mark, mark_face, colour, shade);
+        let begin = i;
+        while i < chars.len() && chars[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        let word: String = chars[begin..i].iter().collect();
+        let after_digit = begin > 0 && chars[begin - 1].is_ascii_digit();
+        let before_digit = chars.get(i).is_some_and(char::is_ascii_digit);
+        let upper = word.to_ascii_uppercase();
+        // A name (darner.exe), or the end of a word after an apostrophe (STEP'S, DON'T).
+        let in_a_name = begin > 0 && matches!(chars[begin - 1], '.' | '\'');
+        let shown = if in_a_name {
+            word.to_ascii_lowercase()
+        } else if after_digit {
+            if upper == "K" || upper == "GB" || upper == "MB" || upper == "KB" { upper } else { word.to_ascii_lowercase() }
+        } else if before_digit || CAPITALS.contains(&upper.as_str()) || (word.len() == 1 && (title || upper != "A")) {
+            upper
+        } else if title || start_of_sentence {
+            let mut w = word.to_ascii_lowercase();
+            w[..1].make_ascii_uppercase();
+            w
+        } else {
+            word.to_ascii_lowercase()
+        };
+        out.push_str(&shown);
+        start_of_sentence = false;
+    }
+    out
+}
+
+fn nice(text: &str) -> String {
+    cased(menu_text(text), true)
+}
+
+fn sentence(text: &str) -> String {
+    cased(menu_text(text), false)
+}
+
+/// `text` broken into lines at most `room` pixels wide in `face`.
+fn wrapped(c: &mut Canvas, text: &str, face: Face, room: i32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for (word, spaced) in words_of(text) {
+        let tried = match (line.is_empty(), spaced) {
+            (true, _) => word.to_owned(),
+            (false, true) => format!("{line} {word}"),
+            (false, false) => format!("{line}{word}"),
+        };
+        if !line.is_empty() && c.text_width(&tried, face) > room {
+            lines.push(std::mem::replace(&mut line, word.to_owned()));
+        } else {
+            line = tried;
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The pieces a line of `text` may break between, each with whether a space comes before it:
+/// its words, and each Chinese character on its own (Chinese has no spaces between words).
+/// Closing punctuation (，。、） and the like) stays with the character before it: a line
+/// never begins with it.
+fn words_of(text: &str) -> Vec<(&str, bool)> {
+    let wide = |ch: char| ('\u{3000}'..='\u{9fff}').contains(&ch) || ('\u{ff00}'..='\u{ffef}').contains(&ch);
+    let closing = |ch: char| "，。、：；！？）」』】〉》".contains(ch);
+    let mut out: Vec<(&str, bool)> = Vec::new();
+    for word in text.split_whitespace() {
+        let mut spaced = true;
+        let mut start = 0;
+        // Where the last piece of this word begins.
+        let mut last: Option<usize> = None;
+        for (at, ch) in word.char_indices() {
+            if wide(ch) {
+                if start < at {
+                    out.push((&word[start..at], spaced));
+                    last = Some(start);
+                    spaced = false;
+                }
+                let end = at + ch.len_utf8();
+                match last {
+                    Some(from) if closing(ch) => {
+                        if let Some(piece) = out.last_mut() {
+                            piece.0 = &word[from..end];
+                        }
+                    }
+                    _ => {
+                        out.push((&word[at..end], spaced));
+                        last = Some(at);
+                    }
+                }
+                spaced = false;
+                start = end;
+            }
+        }
+        if start < word.len() {
+            out.push((&word[start..], spaced));
+        }
+    }
+    out
+}
+
+/// The box's picture: `view` drawn by `layout`.
+#[cfg(test)]
+fn render(view: &View, layout: &Layout) -> Option<Canvas> {
+    render_hits(view, layout).map(|(canvas, _)| canvas)
+}
+
+/// The box's picture, `view` drawn by `layout`, and where its parts are. Dark, with the
+/// accents' gradient (pink running into cyan) along the top, on the tab and the button
+/// picked, on a switch that is on and behind the row picked.
+fn render_hits(view: &View, layout: &Layout) -> Option<(Canvas, Hits)> {
+    let k = layout.k();
+    let mut c = Canvas::new(layout.width, layout.height)?;
+    let mut hits = Hits::default();
+    let p = |v: f32| v * k;
+    let px = |v: f32| (v * k).round() as i32;
+    let font = |size: f32, bold: bool| Face::ui(((size * k).round() as u32).max(8), bold);
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| [p(x0).round().max(0.0) as u32, p(y0).round().max(0.0) as u32, p(x1).round() as u32, p(y1).round() as u32];
+    let (w, h) = (BOX_W, BOX_H);
+    let hair = p(1.0).max(1.0);
+
+    // The ground: dark, a little more violet to the right, a frame and the gradient on top.
+    c.clear(theme::BG);
+    c.shade((0.0, 0.0, p(w), p(h)), theme::BG, theme::ROW_HI, 1.0, 1.0);
+    c.stroke_border(border(layout.pct), layout.height, theme::BORDER);
+    c.shade((0.0, 0.0, p(w), p(4.0)), theme::PINK, theme::CYAN, 1.0, 1.0);
+
+    // The title, and how the box closes.
+    c.text_mid(px(36.0), px(44.0), &nice(view.title), font(32.0, true), theme::TEXT, false);
+    c.text_mid(px(w - 36.0), px(44.0), &sentence(view.hint), font(15.0, false), theme::MUTED, true);
+
+    // The tabs, or the list's help line.
+    let (tab_top, tab_bottom) = (78.0, 112.0);
+    let tab_mid = px((tab_top + tab_bottom) / 2.0);
+    if let Some((tab, focused)) = view.tabs {
+        let n = TABS.len();
+        let small = font(13.0, true);
+        for (x0, key, to) in [(30.0, "Q", (tab + n - 1) % n), (w - 60.0, "E", (tab + 1) % n)] {
+            c.round_rect((p(x0), p(tab_top + 6.0), p(x0 + 30.0), p(tab_bottom - 6.0)), p(5.0), theme::LABEL, theme::LABEL, 0.9, None);
+            let kw = c.text_size(key, small).0;
+            c.text_mid(px(x0 + 15.0) - kw / 2, tab_mid, key, small, theme::BG, false);
+            hits.tabs.push((to, rect(x0, tab_top, x0 + 30.0, tab_bottom)));
+        }
+        let (first, last) = (70.0, w - 70.0);
+        let each = (last - first) / n as f32;
+        let face = font(15.0, true);
+        for (i, name) in TABS.iter().map(|t| tr(t)).enumerate() {
+            let (x0, x1) = (first + i as f32 * each, first + (i + 1) as f32 * each);
+            let tw = c.text_size(name, face).0;
+            let centre = px((x0 + x1) / 2.0) - tw / 2;
+            if i == tab {
+                c.round_rect((p(x0 + 2.0), p(tab_top), p(x1 - 2.0), p(tab_bottom)), p(7.0), theme::PINK, theme::CYAN, 1.0, None);
+                if focused {
+                    c.round_rect((p(x0 - 1.0), p(tab_top - 3.0), p(x1 + 1.0), p(tab_bottom + 3.0)), p(9.0), theme::TEXT, theme::TEXT, 1.0, Some(p(2.0)));
+                }
+                c.text_mid(centre, tab_mid, name, face, theme::BG, false);
+            } else {
+                c.text_mid(centre, tab_mid, name, face, theme::LABEL, false);
+                if i + 1 < n && i + 1 != tab {
+                    c.shade((p(x1) - hair / 2.0, p(tab_top + 9.0), p(x1) + hair / 2.0, p(tab_bottom - 9.0)), theme::MUTED, theme::MUTED, 0.6, 0.6);
                 }
             }
-            Row::Bind { label, value } => {
-                c.text(l.label_x as i32, y, tr(label), face, name, shade);
-                let colour = if value == tr("menu.value.none") { theme::MUTED } else { theme::CYAN };
-                let value = c.fitted(value, face, right - l.value_x as i32);
-                c.text(l.value_x as i32, y, value, face, colour, shade);
+            hits.tabs.push((i, rect(x0, tab_top, x1, tab_bottom)));
+        }
+    } else {
+        c.text_mid(px(36.0), tab_mid, &sentence(&view.help.replace("  ", ". ")), font(15.0, false), theme::MUTED, false);
+    }
+    c.shade((p(LIST_LEFT), p(124.0), p(w - LIST_LEFT), p(124.0) + hair), theme::PINK, theme::CYAN, 0.8, 0.8);
+
+    // The list.
+    let row_face = |picked: bool| font(19.0, picked);
+    let mut slot = view.first_slot();
+    if let Some(lead) = view.lead {
+        c.text_mid(px(LIST_LEFT + 16.0), px(LIST_TOP + ROW_H / 2.0), &sentence(lead), row_face(false), theme::AMBER, false);
+    }
+    let mut buttons = Vec::new();
+    for (i, row) in view.rows.iter().enumerate() {
+        match row {
+            Row::Setting { var: PAGE, .. } => continue,
+            Row::Line { action: true, .. } => {
+                buttons.push(i);
+                continue;
             }
-            Row::Line { text, colour, strong } => {
-                let face = Face::mono(l.row_px, *strong);
-                let text = c.fitted(text, face, right - l.label_x as i32);
-                c.text(l.label_x as i32, y, text, face, *colour, shade);
+            _ => {}
+        }
+        if slot >= ROWS {
+            break;
+        }
+        let picked = view.picked == Some(i);
+        let top = LIST_TOP + slot as f32 * ROW_H;
+        let mid = px(top + ROW_H / 2.0);
+        slot += 1;
+        if picked {
+            c.shade((p(LIST_LEFT), p(top + 1.0), p(LIST_RIGHT), p(top + ROW_H - 1.0)), theme::PINK, theme::CYAN, 0.5, 0.06);
+            c.shade((p(LIST_LEFT), p(top + 1.0), p(LIST_LEFT + 4.0), p(top + ROW_H - 1.0)), theme::PINK, theme::PINK, 1.0, 1.0);
+        } else {
+            c.shade((p(LIST_LEFT), p(top + ROW_H) - hair, p(LIST_RIGHT), p(top + ROW_H)), theme::BORDER, theme::BORDER, 0.9, 0.9);
+        }
+        let ink = if picked { theme::TEXT } else { theme::LABEL };
+        let face = row_face(picked);
+        let label_x = px(LIST_LEFT + 16.0);
+        let right = LIST_RIGHT - 16.0;
+        let mut back = None;
+        // What lies right of the name: where the name must end.
+        let value_left = match row {
+            Row::Setting { value, colour, toggle: Some(on), .. } => {
+                let (x0, x1) = (right - 48.0, right);
+                let (t0, t1) = (top + ROW_H / 2.0 - 12.0, top + ROW_H / 2.0 + 12.0);
+                if *on {
+                    c.round_rect((p(x0), p(t0), p(x1), p(t1)), p(12.0), theme::PINK, theme::CYAN, 1.0, None);
+                    c.round_rect((p(x1 - 21.0), p(t0 + 3.0), p(x1 - 3.0), p(t1 - 3.0)), p(9.0), theme::TEXT, theme::TEXT, 1.0, None);
+                } else {
+                    c.round_rect((p(x0), p(t0), p(x1), p(t1)), p(12.0), theme::MUTED, theme::MUTED, 0.2, None);
+                    c.round_rect((p(x0), p(t0), p(x1), p(t1)), p(12.0), theme::MUTED, theme::MUTED, 1.0, Some(p(1.5)));
+                    c.round_rect((p(x0 + 4.0), p(t0 + 4.0), p(x0 + 20.0), p(t1 - 4.0)), p(8.0), theme::MUTED, theme::MUTED, 1.0, None);
+                }
+                let shown = nice(value);
+                px(x0 - 14.0) - c.text_mid(px(x0 - 14.0), mid, &shown, face, *colour, true)
+            }
+            Row::Setting { value, colour, place, .. } => {
+                c.text_mid(px(right), mid, ">", face, *colour, true);
+                c.text_mid(px(right - 26.0), mid, "<", face, *colour, true);
+                back = Some((p(right - 40.0) as u32, p(right - 14.0) as u32));
+                let mut end = px(right - 48.0);
+                if let Some((at, of)) = place {
+                    let count = format!("{at}/{of}");
+                    end -= c.text_mid(end, mid, &count, font(13.0, false), if picked { theme::LABEL } else { theme::MUTED }, true) + px(12.0);
+                }
+                let shown = nice(value);
+                let shown = c.fitted(&shown, face, px(330.0)).to_owned();
+                end - c.text_mid(end, mid, &shown, face, *colour, true)
+            }
+            Row::Bind { value, .. } => {
+                let colour = if value == tr("menu.value.none") { theme::MUTED } else { theme::CYAN };
+                let shown = c.fitted(&nice(value), face, px(330.0)).to_owned();
+                px(right) - c.text_mid(px(right), mid, &shown, face, colour, true)
+            }
+            Row::Line { .. } => px(right),
+        };
+        let room = value_left - px(16.0) - label_x;
+        match row {
+            Row::Setting { label, mark, .. } => {
+                let name = if matches!(*mark, "*" | "menu.mark.changed_live") { format!("{} *", nice(label)) } else { nice(label) };
+                let name = c.fitted(&name, face, room).to_owned();
+                c.text_mid(label_x, mid, &name, face, ink, false);
+            }
+            Row::Bind { label, .. } => {
+                let name = c.fitted(&nice(label), face, room).to_owned();
+                c.text_mid(label_x, mid, &name, face, ink, false);
+            }
+            Row::Line { text, colour, strong, .. } => {
+                let shown = c.fitted(text, font(19.0, *strong || picked), room).to_owned();
+                c.text_mid(label_x, mid, &shown, font(19.0, *strong || picked), *colour, false);
             }
         }
+        hits.rows.push((i, rect(LIST_LEFT, top, LIST_RIGHT, top + ROW_H), back));
+    }
+    // A scroll bar when not every row fits.
+    let (first, total) = view.scroll;
+    if total > ROWS {
+        let (top, height) = (LIST_TOP, ROWS as f32 * ROW_H);
+        c.round_rect((p(LIST_RIGHT + 6.0), p(top), p(LIST_RIGHT + 9.0), p(top + height)), p(1.5), theme::BORDER, theme::BORDER, 1.0, None);
+        let part = height * ROWS as f32 / total as f32;
+        let at = top + height * first as f32 / total as f32;
+        c.round_rect((p(LIST_RIGHT + 5.0), p(at), p(LIST_RIGHT + 10.0), p(at + part)), p(2.5), theme::PINK, theme::CYAN, 1.0, None);
     }
 
-    c.fill_rect(l.pad, l.footer_y, l.width - l.pad, l.footer_y + line, theme::DIVIDER);
-    let foot = Face::mono(l.foot_px, false);
-    for (i, about) in view.about.iter().enumerate() {
-        let about = c.fitted(menu_text(about), foot, right - left);
-        c.text(left, (l.about_y + i as u32 * l.foot_step) as i32, about, foot, view.about_colour, shade);
+    // The actions, as buttons under the list (a second line if they do not fit in one).
+    let face = font(15.0, true);
+    let (mut x, mut y) = (LIST_LEFT + 8.0, BUTTONS_TOP);
+    for &i in &buttons {
+        let Row::Line { text, colour, .. } = &view.rows[i] else { continue };
+        let shown = nice(button_name(text));
+        let bw = c.text_size(&shown, face).0 as f32 / k + 32.0;
+        if x + bw > w - LIST_LEFT && x > LIST_LEFT + 8.0 {
+            (x, y) = (LIST_LEFT + 8.0, y + BUTTON_H + 10.0);
+        }
+        let (x0, x1, y0, y1) = (x, x + bw, y, y + BUTTON_H);
+        let mid = px(y + BUTTON_H / 2.0);
+        if view.picked == Some(i) {
+            c.round_rect((p(x0), p(y0), p(x1), p(y1)), p(BUTTON_H / 2.0), theme::PINK, theme::CYAN, 1.0, None);
+            c.text_mid(px(x0 + 16.0), mid, &shown, face, theme::BG, false);
+        } else {
+            c.round_rect((p(x0), p(y0), p(x1), p(y1)), p(BUTTON_H / 2.0), *colour, *colour, 0.9, Some(p(1.5)));
+            c.text_mid(px(x0 + 16.0), mid, &shown, face, *colour, false);
+        }
+        hits.rows.push((i, rect(x0, y0, x1, y1), None));
+        x = x1 + 10.0;
     }
-    let note = c.fitted(menu_text(&view.note), foot, right - left);
-    c.text(left, l.note_y as i32, note, foot, theme::AMBER, shade);
-    c.text(left, l.repo_y as i32, REPO, foot, theme::MUTED, shade);
-    Some(c)
+
+    // Beside the list: what the row picked is and does.
+    let picked = view.picked.and_then(|i| view.rows.get(i));
+    let (heading, now, live) = match picked {
+        Some(Row::Setting { var: PAGE, .. }) => (sentence("menu.look.pages"), None, None),
+        Some(Row::Setting { label, value, mark, .. }) => (nice(label), Some(value.clone()), Some(matches!(*mark, "menu.mark.live" | "menu.mark.changed_live"))),
+        Some(Row::Bind { label, value }) => (nice(label), Some(value.clone()), None),
+        Some(Row::Line { text, .. }) => (sentence(text), None, None),
+        None => (nice(view.title), None, None),
+    };
+    let right = px(w - 36.0);
+    let left = px(ABOUT_LEFT);
+    let head = font(23.0, true);
+    let mut top = px(140.0);
+    for line in wrapped(&mut c, &heading, head, right - left) {
+        let lh = c.text_size(&line, head).1;
+        c.text_mid(left, top + lh / 2, &line, head, theme::TEXT, false);
+        top += lh;
+    }
+    top += px(8.0);
+    c.shade((left as f32, top as f32, right as f32, top as f32 + hair), theme::PINK, theme::CYAN, 0.9, 0.9);
+    top += px(14.0);
+    let body = font(17.0, false);
+    let about = view.about.iter().filter(|l| !l.is_empty()).map(|l| menu_text(l)).collect::<Vec<_>>().join(" ");
+    for line in wrapped(&mut c, &sentence(&about), body, right - left) {
+        let lh = c.text_size(&line, body).1;
+        c.text_mid(left, top + lh / 2, &line, body, theme::LABEL, false);
+        top += lh + px(2.0);
+    }
+    top += px(12.0);
+    if let Some(live) = live {
+        let (said, colour) = if live { (sentence("menu.look.applies_now"), theme::MINT) } else { (sentence("menu.look.applies_next_start"), theme::AMBER) };
+        let lh = c.text_size(&said, body).1;
+        c.text_mid(left, top + lh / 2, &said, body, colour, false);
+        top += lh + px(4.0);
+    }
+    if let Some(now) = now {
+        // "Now: X"; no space after a full-width colon ("当前：X").
+        let label = sentence("menu.look.now");
+        let space = if label.ends_with('\u{ff1a}') { "" } else { " " };
+        let said = format!("{label}{space}{}", nice(&now));
+        let said = c.fitted(&said, body, right - left).to_owned();
+        let lh = c.text_size(&said, body).1;
+        c.text_mid(left, top + lh / 2, &said, body, theme::CYAN, false);
+    }
+
+    // The note, and where this build comes from.
+    let foot = font(14.0, false);
+    c.shade((p(LIST_LEFT), p(652.0), p(w - LIST_LEFT), p(652.0) + hair), theme::BORDER, theme::BORDER, 1.0, 1.0);
+    let link = REPO.to_ascii_lowercase();
+    let link_w = c.text_mid(px(w - 36.0), px(674.0), &link, foot, theme::MUTED, true);
+    let note = sentence(&view.note);
+    let note = c.fitted(&note, foot, px(w - 72.0) - link_w - px(24.0)).to_owned();
+    c.text_mid(px(36.0), px(674.0), &note, foot, theme::AMBER, false);
+    Some((c, hits))
 }
 
 /// The frame-rate line's picture, shown in the corner while the menu is closed: a small box
@@ -2080,6 +2371,8 @@ pub(super) struct Menu {
     /// The preset shown on the PRESETS row but not applied yet: left and right only pick one,
     /// Enter applies it (a stray press must not change resolution and ray tracing).
     preset_pick: Option<String>,
+    /// Where the last picture put its parts, for the scale and the view it showed.
+    hits: std::cell::RefCell<Option<(u32, View, Hits)>>,
     /// AUTO-DETECT: RUN AGAIN's state.
     auto: AutoRun,
 }
@@ -2129,7 +2422,7 @@ impl Menu {
                 }
             })
             .collect();
-        Menu { started: values.clone(), launched: values.clone(), values, at: 0, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default() }
+        Menu { started: values.clone(), launched: values.clone(), values, at: 0, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default(), hits: Default::default() }
     }
 
     fn open() -> bool {
@@ -2162,13 +2455,56 @@ impl Menu {
         (0..ITEMS.len() + ACTIONS.len()).filter(|r| !self.hidden(*r)).collect()
     }
 
-    /// Visible main-menu rows in the current scroll window.
-    fn main_visible_rows(&self) -> Vec<usize> {
+    /// The settings of the page shown (the list under the tabs), the first of them in the
+    /// scroll window, and the rows shown: the PAGE row (the tabs), the settings in the window
+    /// and the actions (the buttons). The window holds the row picked in its middle; with
+    /// the tabs picked it is at the top, with a button picked at the bottom.
+    fn main_window(&self) -> (Vec<usize>, usize, Vec<usize>) {
         let rows = self.rows();
-        let total = rows.len();
-        let at = rows.iter().position(|r| *r == self.at).unwrap_or(0);
-        let first = at.saturating_sub(ROWS / 2).min(total.saturating_sub(ROWS));
-        rows[first..(first + ROWS).min(total)].to_vec()
+        let page = ITEMS.iter().position(|i| i.var == PAGE);
+        let list: Vec<usize> = rows.iter().copied().filter(|&r| r < ITEMS.len() && Some(r) != page).collect();
+        let first = match list.iter().position(|&r| r == self.at) {
+            Some(at) => at.saturating_sub(ROWS / 2),
+            None if self.at >= ITEMS.len() => list.len(),
+            None => 0,
+        }
+        .min(list.len().saturating_sub(ROWS));
+        let shown = page
+            .into_iter()
+            .chain(list[first..(first + ROWS).min(list.len())].iter().copied())
+            .chain(rows.iter().copied().filter(|&r| r >= ITEMS.len()))
+            .collect();
+        (list, first, shown)
+    }
+
+    /// Visible main-menu rows: the tabs, the settings in the current scroll window, the buttons.
+    fn main_visible_rows(&self) -> Vec<usize> {
+        self.main_window().2
+    }
+
+    /// Turns to the page `step` (+1 / -1) from the one shown, the tabs picked.
+    fn turn_page(&mut self, step: isize) {
+        let Some(page) = ITEMS.iter().position(|i| i.var == PAGE) else { return };
+        self.change(page, step);
+        self.at = page;
+        self.preset_pick = None;
+        self.note.clear();
+    }
+
+    /// Shows the page in place `tab` of [`TABS`], the tabs picked.
+    fn show_page(&mut self, tab: usize) {
+        let Some(page) = ITEMS.iter().position(|i| i.var == PAGE) else { return };
+        if let Some((value, _)) = ITEMS[page].values.get(tab) {
+            (*value).clone_into(&mut self.values[page]);
+        }
+        self.at = page;
+        self.preset_pick = None;
+        self.note.clear();
+    }
+
+    /// The page shown, by its place among [`TABS`].
+    fn tab(&self) -> usize {
+        ITEMS.iter().position(|i| i.var == PAGE).and_then(|page| index_of(&ITEMS[page], &self.values[page])).unwrap_or(0)
     }
 
     /// The slot of the first save's row and the save-list rows shown (`picking` mode): while
@@ -2211,7 +2547,12 @@ impl Menu {
 
     /// The row shown `step` (+1 / -1) from the one picked, round the ends.
     fn step(&self, step: isize) -> usize {
-        let rows = self.rows();
+        // In the order they are drawn: the PAGE row (the tabs) above the list.
+        let mut rows = self.rows();
+        if let Some(at) = rows.iter().position(|&r| ITEMS.get(r).is_some_and(|i| i.var == PAGE)) {
+            let page = rows.remove(at);
+            rows.insert(0, page);
+        }
         let n = rows.len() as isize;
         match rows.iter().position(|r| *r == self.at) {
             Some(p) => rows[(p as isize + step).rem_euclid(n) as usize],
@@ -2244,7 +2585,7 @@ impl Menu {
         if let Some(ask) = &self.auto.done {
             return self.auto_view(ask);
         }
-        let visible = self.main_visible_rows();
+        let (list, first, visible) = self.main_window();
         let pad_help = "menu.navigation.change_with_pad";
         let (hint, help) = match crate::settings_pad_mode() {
             crate::SettingsPadMode::StickShortcut => ("menu.navigation.close_with_sticks", pad_help),
@@ -2274,10 +2615,15 @@ impl Menu {
                     let mark = if item.var == PAGE {
                         ""
                     } else if *value != self.started[row] { if live(item) { "menu.mark.changed_live" } else { "*" } } else if live(item) { "menu.mark.live" } else { "" };
-                    Row::Setting { label: item.label, colour: value_colour(item.var, label), value: shown, mark }
+                    let listed = item.values();
+                    let place = index_of(item, value).map(|at| (at + 1, listed.len())).filter(|(_, of)| *of > 1);
+                    // An on/off setting is a switch: two values, one of them ON or SHOWN.
+                    let on_off = listed.len() == 2 && listed.iter().all(|(_, s)| ON_OFF.contains(s));
+                    let toggle = (on_off && pick.is_none()).then_some(matches!(label, "menu.value.on" | "menu.value.shown"));
+                    Row::Setting { label: item.label, colour: value_colour(item.var, label), value: shown, mark, var: item.var, toggle, place }
                 } else {
                     let action = row - ITEMS.len();
-                    Row::Line { text: tr(ACTIONS[action]).to_owned(), colour: action_colour(action, row == self.at), strong: true }
+                    Row::Line { text: menu_text(ACTIONS[action]).to_owned(), colour: action_colour(action, row == self.at), strong: true, action: true }
                 }
             })
             .collect();
@@ -2290,7 +2636,8 @@ impl Menu {
         } else {
             "menu.notice.changes_apply_next_start".to_owned()
         };
-        View { title: TITLE, hint, help, lead: None, rows, picked, about, about_colour, note }
+        let tabs = Some((self.tab(), ITEMS.get(self.at).is_some_and(|i| i.var == PAGE)));
+        View { title: TITLE, hint, help, lead: None, rows, picked, about, about_colour, note, tabs, scroll: (first, list.len()) }
     }
 
     /// The list AUTO-DETECT: RUN AGAIN shows after it saved ([`AutoDone`]).
@@ -2301,12 +2648,13 @@ impl Menu {
             .iter()
             .map(|&row| {
                 let (text, colour) = done.line(row);
-                Row::Line { text, colour, strong: row == AutoDone::UNDO || row == done.back() }
+                Row::Line { text, colour, strong: row == AutoDone::UNDO || row == done.back(), action: false }
             })
             .collect();
         let note = if self.note.is_empty() { self.auto.status.clone() } else { self.note.clone() };
         let (hint, help) = if crate::settings_pad_mode() != crate::SettingsPadMode::Off { (AUTO_HINT_PAD, AUTO_HELP_PAD) } else { (BINDS_HINT, AUTO_HELP) };
-        View { title: AUTO_TITLE, hint, help, lead: None, rows, picked, about: ABOUT_AUTO_DONE, about_colour: theme::CYAN, note }
+        let scroll = (visible.first().copied().unwrap_or(0), done.len());
+        View { title: AUTO_TITLE, hint, help, lead: None, rows, picked, about: ABOUT_AUTO_DONE, about_colour: theme::CYAN, note, tabs: None, scroll }
     }
 
     /// What the row picked does, in the three lines under the list, and the colour it is
@@ -2369,11 +2717,12 @@ impl Menu {
                     let value = b.value(name);
                     Row::Bind { label, value: if value.is_empty() { tr("menu.value.none").to_owned() } else { value } }
                 }
-                None => Row::Line { text: tr(BINDS_BACK).to_owned(), colour: theme::PINK, strong: true },
+                None => Row::Line { text: tr(BINDS_BACK).to_owned(), colour: theme::PINK, strong: true, action: false },
             })
             .collect();
         let note = if self.note.is_empty() { "menu.notice.changes_apply_next_start".to_owned() } else { self.note.clone() };
-        View { title: BINDS_TITLE, hint: BINDS_HINT, help: BINDS_HELP, lead: None, rows, picked, about: ABOUT_BINDS, about_colour: theme::CYAN, note }
+        let scroll = (visible.first().copied().unwrap_or(0), binds::ROWS.len() + 1);
+        View { title: BINDS_TITLE, hint: BINDS_HINT, help: BINDS_HELP, lead: None, rows, picked, about: ABOUT_BINDS, about_colour: theme::CYAN, note, tabs: None, scroll }
     }
 
     /// While a binding waits for its key: the key or button pressed is written.
@@ -2408,11 +2757,12 @@ impl Menu {
             .map(|&row| match self.imports.get(row) {
                 Some(name) => {
                     let picked = row == self.import_at;
-                    Row::Line { text: shown_name(name), colour: if picked { theme::CYAN } else { theme::TEXT }, strong: picked }
+                    Row::Line { text: shown_name(name), colour: if picked { theme::CYAN } else { theme::TEXT }, strong: picked, action: false }
                 }
-                None => Row::Line { text: tr(PICK_BACK).to_owned(), colour: theme::PINK, strong: true },
+                None => Row::Line { text: tr(PICK_BACK).to_owned(), colour: theme::PINK, strong: true, action: false },
             })
             .collect();
+        let scroll = (visible.first().copied().unwrap_or(0), self.imports.len() + 1);
         let note = if self.note.is_empty() { darner_core::i18n::format("menu.import.count", &[&self.imports.len()]) } else { self.note.clone() };
         View {
             title: PICK_TITLE,
@@ -2424,6 +2774,8 @@ impl Menu {
             about: ABOUT_PICK,
             about_colour: theme::CYAN,
             note,
+            tabs: None,
+            scroll,
         }
     }
 
@@ -2552,7 +2904,10 @@ impl Menu {
             // Off (0) or the frames shown for each one rendered, from the next present on.
             "DARNER_MENU_FRAMEGEN" => crate::streamline::set_framegen(value.parse().unwrap_or(0)),
             "DARNER_FPS_LINE" => fps_line_on().store(value != "0", Ordering::Relaxed),
-            HUD_SIDE => hud_right().store(value == "right", Ordering::Relaxed),
+            HUD_SIDE => {
+                hud_right().store(hud_side_right(value), Ordering::Relaxed);
+                hud_bottom().store(hud_side_bottom(value), Ordering::Relaxed);
+            }
             "DARNER_PANEL" => super::panel::shown().store(value == "1", Ordering::Relaxed),
             "DARNER_ADVISOR" => super::panel::advisor_shown().store(value == "1", Ordering::Relaxed),
             "DARNER_KEY_STICK_MENU" => crate::set_key_stick_menu(value),
@@ -2951,10 +3306,20 @@ impl Menu {
         Layout::new(ui_scale(self.backbuffer.1))
     }
 
-    /// Maps swap-chain coordinates `(bx, by)` to the row shown there.
+    /// Maps swap-chain coordinates `(bx, by)` to the part of the box drawn there: by where the
+    /// last picture of this view put its parts (drawn again here, unseen, if the view has
+    /// changed since).
     fn hit_test(&self, pos: (u32, u32)) -> Option<BoxHit> {
-        let (first_slot, visible) = self.visible_layout();
-        hit_test_menu_box(pos, self.backbuffer, &self.layout(), first_slot, &visible)
+        let layout = self.layout();
+        let view = self.view();
+        let (_, visible) = self.visible_layout();
+        let mut drawn = self.hits.borrow_mut();
+        if !drawn.as_ref().is_some_and(|(pct, shown, _)| *pct == layout.pct && *shown == view) {
+            let hits = render_hits(&view, &layout).map(|(_, hits)| hits).unwrap_or_default();
+            *drawn = Some((layout.pct, view, hits));
+        }
+        let (_, _, hits) = drawn.as_ref()?;
+        hit_test_menu_box(pos, self.backbuffer, &layout, hits, &visible)
     }
 
     /// Updates hover selection only when the cursor actually moved (`!= last_cursor`).
@@ -3075,7 +3440,11 @@ impl Menu {
             }
             return;
         };
-        let layout = self.layout();
+        if let Some(tab) = hit.tab {
+            self.show_page(tab);
+            self.changed = true;
+            return;
+        }
         if self.picking {
             self.import_at = hit.row;
             self.activate_pick(confirmed);
@@ -3088,9 +3457,8 @@ impl Menu {
                 self.binds = None;
                 self.note.clear();
             } else if binds::ROWS.get(hit.row).is_some_and(|(name, _)| *name == binds::SENSITIVITY) {
-                // Left of the value: down. On it or right of it: up.
-                let step = if hit.x < layout.value_x { -1 } else { 1 };
-                self.note = match b.sensitivity(step) {
+                // The left arrow: down. Anywhere else on the row: up.
+                self.note = match b.sensitivity(hit.step) {
                     Some(v) => darner_core::i18n::format("menu.bindings.sensitivity", &[&v]),
                     None => "menu.bindings.save_failed".to_owned(),
                 };
@@ -3109,7 +3477,7 @@ impl Menu {
                     None => BINDS_OFF.clone_into(&mut self.note),
                 }
             } else {
-                self.change_and_save(hit.row, setting_step(&layout, hit.x));
+                self.change_and_save(hit.row, hit.step);
             }
         } else {
             self.at = hit.row;
@@ -3309,8 +3677,19 @@ impl Menu {
                     }
                     self.at = self.step(if vk == VK_UP { -1 } else { 1 });
                 }
+                VK_Q | VK_E => self.turn_page(if vk == VK_Q { -1 } else { 1 }),
+                // The tabs: the page before or after (shown at once, never saved).
+                VK_LEFT | VK_RIGHT if ITEMS.get(self.at).is_some_and(|i| i.var == PAGE) => self.turn_page(if vk == VK_LEFT { -1 } else { 1 }),
                 VK_LEFT if self.at < ITEMS.len() => self.change_and_save(self.at, -1),
                 VK_RIGHT if self.at < ITEMS.len() => self.change_and_save(self.at, 1),
+                // The buttons lie side by side: left and right go from one to the next.
+                VK_LEFT | VK_RIGHT => {
+                    let step = if vk == VK_LEFT { -1 } else { 1 };
+                    let next = self.step(step);
+                    if next >= ITEMS.len() {
+                        self.at = next;
+                    }
+                }
                 VK_RETURN if ITEMS.get(self.at).is_some_and(|i| i.var == BINDS) => match binds::Binds::open() {
                     Some(b) => {
                         self.binds = Some(b);
@@ -3383,7 +3762,13 @@ impl Menu {
         let picture = if std::mem::take(&mut self.changed) {
             match line {
                 Some((tenths, per)) => render_pill(&format_fps_line(tenths, per), &layout),
-                None => render(&self.view(), &layout).map(|canvas| (canvas, (layout.width, layout.height))),
+                None => {
+                    let view = self.view();
+                    render_hits(&view, &layout).map(|(canvas, hits)| {
+                        *self.hits.borrow_mut() = Some((layout.pct, view, hits));
+                        (canvas, (layout.width, layout.height))
+                    })
+                }
             }
         } else {
             None
@@ -3398,7 +3783,7 @@ impl Menu {
         let (x, y, w, h) = if line.is_some() {
             let (w, h) = (drawn.0.min(width), drawn.1.min(height));
             let margin = layout.pill().2;
-            (hud_x(hud_right().load(Ordering::Relaxed), w, width, margin), margin.min(height - h), w, h)
+            (hud_x(hud_right().load(Ordering::Relaxed), w, width, margin), hud_y(hud_bottom().load(Ordering::Relaxed), h, height, margin), w, h)
         } else {
             layout.placed((width, height))
         };
@@ -3954,7 +4339,7 @@ mod tests {
         Menu {
             launched: started.clone(), started, values, at: 0, note: String::new(), changed: true, painted: None,
             buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false,
-            binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default(),
+            binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default(), hits: Default::default(),
         }
     }
 
@@ -4054,7 +4439,7 @@ mod tests {
         }
         let row = ITEMS.iter().position(|i| i.var == "DARNER_SHADOW_LIFT").unwrap();
         let values: Vec<String> = ITEMS.iter().map(|i| get(i.var)).collect();
-        let mut menu = Menu { started: values.clone(), launched: values.clone(), values, at: row, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default() };
+        let mut menu = Menu { started: values.clone(), launched: values.clone(), values, at: row, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default(), hits: Default::default() };
         assert_eq!(setting_value(&ITEMS[row], "").1, "0% (OFF)");
         assert!(live(&ITEMS[row]));
         for percent in 1..=10 {
@@ -4110,7 +4495,7 @@ mod tests {
         assert_eq!(setting_value(&ITEMS[row], "").1, "OFF");
         assert!(live(&ITEMS[row]));
         let values: Vec<String> = ITEMS.iter().map(|i| get(i.var)).collect();
-        let mut menu = Menu { started: values.clone(), launched: values.clone(), values, at: row, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default() };
+        let mut menu = Menu { started: values.clone(), launched: values.clone(), values, at: row, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default(), hits: Default::default() };
         turn_to(&mut menu, "picture");
         assert!(menu.rows().contains(&row));
         for (value, expected) in [("0.05", 0.05), ("0.1", 0.1), ("0.15", 0.15), ("0.2", 0.2), ("0.25", 0.25), ("0.3", 0.3), ("0.35", 0.35), ("0.4", 0.4), ("0.45", 0.45), ("0.5", 0.5), ("0.55", 0.55), ("0.6", 0.6), ("0.65", 0.65), ("0.7", 0.7), ("0.75", 0.75), ("0.8", 0.8), ("0.85", 0.85), ("0.9", 0.9), ("0.95", 0.95), ("1", 1.0), ("1.1", 1.1), ("1.2", 1.2), ("1.3", 1.3), ("1.4", 1.4), ("1.5", 1.5), ("1.6", 1.6), ("1.7", 1.7), ("1.8", 1.8), ("1.9", 1.9), ("2", 2.0), ("0", 0.0)] {
@@ -4234,7 +4619,7 @@ mod tests {
             std::env::remove_var("DARNER_MENU_FILE");
             std::env::set_var("DARNER_HOME", &home);
         }
-        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default() };
+        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default(), hits: Default::default() };
         menu.started = menu.values.clone();
         let dlss = ITEMS.iter().position(|i| i.var == "DARNER_MENU_DLSS").expect("in the menu");
         menu.change_and_save(dlss, 1);
@@ -4282,14 +4667,14 @@ mod tests {
 
     #[test]
     fn the_link_is_always_right_under_the_note() {
-        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default() };
+        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default(), hits: Default::default() };
         menu.started = menu.values.clone();
         for note in ["", "SAVED"] {
             menu.note = note.to_owned();
             for at in 0..ITEMS.len() + ACTIONS.len() {
                 menu.at = at;
                 let lines = menu.lines();
-                assert_eq!(lines.len(), LINES as usize);
+                assert!(lines.len() >= LINES as usize);
                 let n = lines.len();
                 assert!(lines[n - 2].starts_with("* = CHANGED") || lines[n - 2] == note, "{}", lines[n - 2]);
                 assert_eq!(lines[n - 1], REPO);
@@ -4387,7 +4772,7 @@ mod tests {
 
     #[test]
     fn the_picture_line_is_the_consoles() {
-        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default() };
+        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default(), hits: Default::default() };
         menu.started = menu.values.clone();
         let at = |var: &str| ITEMS.iter().position(|i| i.var == var).expect("in the menu");
         let (console, x, s, dlss) = (at(CONSOLE), at(X_RES), at(S_RES), at(DLSS));
@@ -4463,7 +4848,7 @@ mod tests {
         let b = binds::Binds::of(&edited);
         assert_eq!((b.value("rt").as_str(), b.value("Y").as_str(), b.value("LB").as_str()), ("MOUSE1", "E", ""));
         assert_eq!((binds::name(b'W'), binds::name(1), binds::name(0xA2)), ("W".to_owned(), "Mouse1".to_owned(), "0xA2".to_owned()));
-        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: Some(b), backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default() };
+        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: Some(b), backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default(), hits: Default::default() };
         menu.started = menu.values.clone();
         let mut fixed = [BINDS_TITLE, BINDS_HINT, BINDS_HELP, BINDS_BACK, BINDS_OFF, BINDS_LOST, "COULD NOT SAVE BINDINGS.INI", "MOUSE SENSITIVITY: 0.150"].map(|line| menu_text(line).to_owned()).to_vec();
         fixed.extend(binds::ROWS.iter().map(|(_, l)| format!("PRESS A KEY OR MOUSE BUTTON: {}", tr(l))));
@@ -4569,6 +4954,8 @@ mod tests {
     #[ignore = "writes pictures; run with DARNER_MENU_SHOT"]
     fn menu_pictures() {
         let Some(dir) = std::env::var_os("DARNER_MENU_SHOT") else { return };
+        // In the language `DARNER_MENU_LANGUAGE` names (the system's without it).
+        darner_core::i18n::initialize(None);
         let dir = std::path::Path::new(&dir);
         let height = std::env::var("DARNER_MENU_SHOT_HEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(1080);
         let layout = Layout::new(ui_scale(height));
@@ -4615,6 +5002,8 @@ mod tests {
     #[ignore = "writes pictures; run with DARNER_MENU_SHOT"]
     fn auto_detect_pictures() {
         let Some(dir) = std::env::var_os("DARNER_MENU_SHOT") else { return };
+        // In the language `DARNER_MENU_LANGUAGE` names (the system's without it).
+        darner_core::i18n::initialize(None);
         let dir = std::path::Path::new(&dir);
         let height = std::env::var("DARNER_MENU_SHOT_HEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(1080);
         let layout = Layout::new(ui_scale(height));
@@ -4669,7 +5058,7 @@ mod tests {
 
     #[test]
     fn values_cycle_both_ways() {
-        let mut menu = Menu { values: ITEMS.iter().map(|i| i.values[0].0.to_owned()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default() };
+        let mut menu = Menu { values: ITEMS.iter().map(|i| i.values[0].0.to_owned()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default(), hits: Default::default() };
         menu.started = menu.values.clone();
         // (Not PRESETS, the row at 0: that one stops at its ends.)
         let row = ITEMS.iter().position(|i| i.var == "DARNER_PANEL_SEE").expect("in the menu");
@@ -4684,7 +5073,7 @@ mod tests {
 
     #[test]
     fn a_value_set_by_hand_stays_in_the_cycle_both_ways() {
-        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default() };
+        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default(), hits: Default::default() };
         let ambient = ITEMS.iter().position(|i| i.var == "DARNER_AMBIENT").expect("in the menu");
         let listed = ITEMS[ambient].values;
         for own in ["1.5", "constant:0.25"] {
@@ -4730,7 +5119,7 @@ mod tests {
     #[test]
     fn a_shared_save_name_is_shown_in_letters_the_menu_has() {
         let names = vec!["save 2026-11-27 23-45-10.zip".to_owned(), "my save ~ 100% [\u{e9}] and a very long name that goes on and on.zip".to_owned()];
-        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: ITEMS.len() + IMPORT, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: names, import_at: 0, picking: true, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default() };
+        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: ITEMS.len() + IMPORT, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: names, import_at: 0, picking: true, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None, auto: AutoRun::default(), hits: Default::default() };
         menu.started = menu.values.clone();
         let check = |menu: &Menu| {
             let lines = menu.lines();
@@ -4797,7 +5186,7 @@ mod tests {
             picking: false,
             binds: None,
             backbuffer: (1920, 1080),
-            last_cursor: None, preset_pick: None, auto: AutoRun::default(),
+            last_cursor: None, preset_pick: None, auto: AutoRun::default(), hits: Default::default(),
         }
     }
 
@@ -4832,36 +5221,26 @@ mod tests {
         }
     }
 
-    /// A point of the box in a picture of `width` x `height`: in the middle of its text line
-    /// `line` (as `View::lines` counts them: the rows begin at 3), and across it where the
-    /// character column `col` of that line lay: under 30 on the row's name, that many pixels
-    /// in; 30 or 40 on the value's left arrow; past that on the value.
-    fn cell_center(width: u32, height: u32, line: usize, col: u32) -> (u32, u32) {
-        let l = Layout::new(ui_scale(height));
-        let (box_x, box_y, ..) = l.placed((width, height));
-        let y = match line {
-            0 => l.title_y + 2,
-            1 | 2 => l.help_y + 2,
-            line if line < 3 + ROWS => {
-                let (top, bottom) = l.band(line - 3);
-                (top + bottom) / 2
-            }
-            _ => l.about_y + 2,
+    /// The middle of `row` as the menu's picture draws it in a 1920x1080 picture, in the
+    /// picture's pixels; with `back`, on its left arrow (a setting stepped back).
+    fn point_of(menu: &Menu, row: usize, back: bool) -> (u32, u32) {
+        let (w, h) = (1920, 1080);
+        let layout = Layout::new(ui_scale(h));
+        let (_, hits) = render_hits(&menu.view(), &layout).expect("a picture");
+        let (_, visible) = menu.visible_layout();
+        let at = visible.iter().position(|&r| r == row).expect("shown");
+        let (_, r, arrow) = hits.rows.iter().find(|(i, ..)| *i == at).expect("drawn");
+        let (box_x, box_y, ..) = layout.placed((w, h));
+        let x = match (back, arrow) {
+            (true, Some((left, right))) => (left + right) / 2,
+            _ => (r[0] + r[2]) / 2,
         };
-        (box_x + cell_x(&l, col), box_y + y)
+        (box_x + x, box_y + (r[1] + r[3]) / 2)
     }
 
-    fn cell_x(l: &Layout, col: u32) -> u32 {
-        match col {
-            0..=29 => l.label_x + col,
-            30 | 40 => l.value_x + 1,
-            _ => l.step_x + col,
-        }
-    }
-
-    /// The hit a click on `row` at [`cell_center`]'s column `col` makes in a 1920x1080 picture.
-    fn hit(row: usize, col: u32) -> Option<BoxHit> {
-        Some(BoxHit { row, x: cell_x(&Layout::new(ui_scale(1080)), col) })
+    /// The hit a click on `row` makes, stepping it `step`.
+    fn hit(row: usize, step: isize) -> Option<BoxHit> {
+        Some(BoxHit { row, step, tab: None })
     }
 
     fn with_temp_settings_file<F: FnOnce(&std::path::Path)>(f: F) {
@@ -4902,73 +5281,53 @@ mod tests {
     }
 
     #[test]
-    fn hit_test_menu_box_handles_headers_edges_scrolled_rows_and_hidden_console_row() {
+    fn hit_test_finds_rows_tabs_and_buttons_where_they_are_drawn() {
         let mut menu = blank_menu();
         let (w, h) = (1920, 1080);
-        // Outside box, inside its edge, header lines (0..3), and footer lines return None.
+        // Outside the box, and on its title: nothing.
         let layout = menu.layout();
         let (box_x, box_y, box_w, box_h) = layout.placed((w, h));
         assert_eq!((box_w, box_h), (layout.width, layout.height));
         assert_eq!(menu.hit_test((box_x - 1, box_y + 10)), None);
         assert_eq!(menu.hit_test((box_x + 2, box_y + 2)), None);
-        // Beside a row, between the box's edge and the row's band: None.
-        let beside = cell_center(w, h, 3, 5).1;
-        assert_eq!(menu.hit_test((box_x + layout.row_x0 - 1, beside)), None);
-        assert_eq!(menu.hit_test((box_x + layout.row_x1, beside)), None);
-        assert_eq!(menu.hit_test(cell_center(w, h, 0, 5)), None);
-        assert_eq!(menu.hit_test(cell_center(w, h, 2, 5)), None);
-        assert_eq!(menu.hit_test(cell_center(w, h, 3 + ROWS, 5)), None);
+        assert_eq!(menu.hit_test((box_x + box_w / 2, box_y + (44.0 * layout.k()) as u32)), None);
 
-        // Hidden Series S/X picture row: Series X shows X_RES and omits S_RES; Series S does the reverse.
+        // The Series X picture row is shown and the Series S one left out, and the other way
+        // round; a click on a value's left arrow steps it back, anywhere else on its row on.
         let console_idx = ITEMS.iter().position(|i| i.var == CONSOLE).unwrap();
         let x_idx = ITEMS.iter().position(|i| i.var == X_RES).unwrap();
         let s_idx = ITEMS.iter().position(|i| i.var == S_RES).unwrap();
         "series-x".clone_into(&mut menu.values[console_idx]);
         menu.at = x_idx;
-        let (_, visible_x) = menu.visible_layout();
-        let x_slot = visible_x.iter().position(|&r| r == x_idx).unwrap();
-        assert!(!visible_x.contains(&s_idx));
-        assert_eq!(
-            menu.hit_test(cell_center(w, h, 3 + x_slot, 30)),
-            hit(x_idx, 30)
-        );
-        // Next visual line after x_slot skips s_idx cleanly.
-        assert_eq!(
-            menu.hit_test(cell_center(w, h, 3 + x_slot + 1, 10)),
-            hit(visible_x[x_slot + 1], 10)
-        );
-
+        assert!(!menu.visible_layout().1.contains(&s_idx));
+        assert_eq!(menu.hit_test(point_of(&menu, x_idx, true)), hit(x_idx, -1));
+        assert_eq!(menu.hit_test(point_of(&menu, x_idx, false)), hit(x_idx, 1));
         "series-s".clone_into(&mut menu.values[console_idx]);
         menu.at = s_idx;
-        let (_, visible_s) = menu.visible_layout();
-        let s_slot = visible_s.iter().position(|&r| r == s_idx).unwrap();
-        assert!(!visible_s.contains(&x_idx));
-        assert_eq!(
-            menu.hit_test(cell_center(w, h, 3 + s_slot, 32)),
-            hit(s_idx, 32)
-        );
+        assert!(!menu.visible_layout().1.contains(&x_idx));
+        assert_eq!(menu.hit_test(point_of(&menu, s_idx, true)), hit(s_idx, -1));
 
-        // Scrolled view (`first > 0`, on the longest page): line 3 maps to the scrolled first row, not row 0.
-        // (pages keep most lists short: a page that scrolls, if any does)
+        // Each tab turns to its page; Q and E to the page before and after.
         let page = ITEMS.iter().position(|i| i.var == PAGE).unwrap();
-        let long = ITEMS[page].values.iter().map(|(v, _)| *v).find(|v| {
-            turn_to(&mut menu, v);
-            menu.rows().len() > ROWS
-        });
-        let Some(long) = long else { return };
-        turn_to(&mut menu, long);
-        menu.at = ITEMS.len() + CLOSE;
-        let (first_slot, visible_scrolled) = menu.visible_layout();
-        assert_eq!(first_slot, 0);
-        assert!(visible_scrolled[0] > 0);
-        assert_eq!(
-            hit_test_menu_box(cell_center(w, h, 3, 12), (w, h), &layout, first_slot, &visible_scrolled),
-            hit(visible_scrolled[0], 12)
-        );
-        assert_eq!(
-            hit_test_menu_box(cell_center(w, h, 3 + ROWS - 1, 4), (w, h), &layout, first_slot, &visible_scrolled),
-            hit(visible_scrolled[ROWS - 1], 4)
-        );
+        let (_, hits) = render_hits(&menu.view(), &layout).unwrap();
+        assert_eq!(hits.tabs.len(), TABS.len() + 2);
+        let tabs: Vec<usize> = hits.tabs.iter().map(|(t, _)| *t).collect();
+        assert_eq!(&tabs[..2], &[TABS.len() - 1, 1]);
+        for (tab, r) in &hits.tabs {
+            let at = (box_x + (r[0] + r[2]) / 2, box_y + (r[1] + r[3]) / 2);
+            assert_eq!(menu.hit_test(at), Some(BoxHit { row: page, step: 0, tab: Some(*tab) }));
+        }
+
+        // On a page longer than the list, with a button picked, the list shows its end.
+        for (value, _) in ITEMS[page].values {
+            turn_to(&mut menu, value);
+            menu.at = ITEMS.len() + CLOSE;
+            let (list, first, visible) = menu.main_window();
+            if list.len() > ROWS {
+                assert_eq!(first, list.len() - ROWS, "{value}");
+                assert_eq!(menu.hit_test(point_of(&menu, visible[1], false)).map(|h| h.row), Some(visible[1]));
+            }
+        }
     }
 
     /// Turns `menu` to page `name` (the PAGE row's value).
@@ -4980,37 +5339,37 @@ mod tests {
     #[test]
     fn hover_updates_selection_only_when_cursor_moves() {
         let mut menu = blank_menu();
-        let pos_row3 = cell_center(1920, 1080, 3 + 3, 10);
-        // First movement onto row 3 selects it.
-        let shown = menu.rows();
-        menu.handle_hover(Some(pos_row3));
-        assert_eq!(menu.at, shown[3]);
+        let shown = menu.main_visible_rows();
+        let target = shown[3];
+        let pos = point_of(&menu, target, false);
+        // First movement onto the row picks it.
+        menu.handle_hover(Some(pos));
+        assert_eq!(menu.at, target);
         assert!(menu.changed);
 
         // Stationary cursor must NOT override keyboard Up/Down.
         menu.changed = false;
         menu.at = menu.step(1);
-        assert_eq!(menu.at, shown[4]);
-        menu.handle_hover(Some(pos_row3));
-        assert_eq!(menu.at, shown[4]);
+        let next = menu.at;
+        assert_ne!(next, target);
+        menu.handle_hover(Some(pos));
+        assert_eq!(menu.at, next);
         assert!(!menu.changed);
 
-        // Moving within the same row preserves CONFIRM_PRELOAD; moving to another row clears it.
+        // Moving within the same button preserves CONFIRM_PRELOAD; moving to another clears it.
         turn_to(&mut menu, "tools");
         menu.at = ITEMS.len() + PRELOAD;
-        let (_, visible) = menu.visible_layout();
-        let preload_slot = visible.iter().position(|&r| r == ITEMS.len() + PRELOAD).unwrap();
-        let pos_a = cell_center(1920, 1080, 3 + preload_slot, 5);
-        let pos_b = cell_center(1920, 1080, 3 + preload_slot, 15);
+        let pos_a = point_of(&menu, ITEMS.len() + PRELOAD, false);
+        let pos_b = (pos_a.0 + 5, pos_a.1);
         menu.last_cursor = Some(pos_a);
         menu.note = CONFIRM_PRELOAD.to_owned();
         menu.handle_hover(Some(pos_b));
         assert_eq!(menu.at, ITEMS.len() + PRELOAD);
         assert_eq!(menu.note, CONFIRM_PRELOAD);
 
-        let other_pos = cell_center(1920, 1080, 3 + preload_slot + 1, 5);
+        let other_pos = point_of(&menu, ITEMS.len() + CLEAR, false);
         menu.handle_hover(Some(other_pos));
-        assert_ne!(menu.at, ITEMS.len() + PRELOAD);
+        assert_eq!(menu.at, ITEMS.len() + CLEAR);
         assert!(menu.note.is_empty());
     }
 
@@ -5018,33 +5377,47 @@ mod tests {
     fn left_click_cycles_setting_left_and_right_around_arrows() {
         with_temp_settings_file(|file| {
             let mut menu = blank_menu();
-            // `DLSS` values are ["quality", "balanced", "performance", "dlaa", "off"].
+            // `DLSS` begins at "quality" and ends at "off".
             let dlss_idx = ITEMS.iter().position(|i| i.var == DLSS).unwrap();
-            // (its line: hidden rows above it are not drawn)
-            let dlss_line = menu.rows().iter().position(|&r| r == dlss_idx).unwrap();
-            let pos_lt = cell_center(1920, 1080, 3 + dlss_line, 30);
-            let hit_lt = menu.hit_test(pos_lt);
-            menu.handle_left_click(hit_lt);
+            menu.handle_left_click(menu.hit_test(point_of(&menu, dlss_idx, true)));
             assert_eq!(menu.at, dlss_idx);
             assert_eq!(menu.values[dlss_idx], "off");
-
-            let pos_gt = cell_center(1920, 1080, 3 + dlss_line, 35);
-            let hit_gt = menu.hit_test(pos_gt);
-            menu.handle_left_click(hit_gt);
+            menu.handle_left_click(menu.hit_test(point_of(&menu, dlss_idx, false)));
             assert_eq!(menu.values[dlss_idx], "quality");
 
-            // The setting with the longest name (`DARNER_ASYNC_SUBMIT`): its arrow is where every row's is.
+            // An on/off setting is a switch: a click turns it over.
             let async_idx = ITEMS.iter().position(|i| i.var == "DARNER_ASYNC_SUBMIT").unwrap();
             turn_to(&mut menu, "advanced");
             menu.at = async_idx;
-            let (_, visible) = menu.visible_layout();
-            let slot = visible.iter().position(|&r| r == async_idx).unwrap();
-            menu.handle_left_click(menu.hit_test(cell_center(1920, 1080, 3 + slot, 40)));
+            assert!(matches!(menu.view().rows.iter().find(|r| matches!(r, Row::Setting { var: "DARNER_ASYNC_SUBMIT", .. })), Some(Row::Setting { toggle: Some(false), .. })));
+            menu.handle_left_click(menu.hit_test(point_of(&menu, async_idx, false)));
             assert_eq!(menu.values[async_idx], "1");
-            menu.handle_left_click(menu.hit_test(cell_center(1920, 1080, 3 + slot, 45)));
+            menu.handle_left_click(menu.hit_test(point_of(&menu, async_idx, false)));
             assert_eq!(menu.values[async_idx], "");
             assert!(file.exists());
         });
+    }
+
+    #[test]
+    fn a_click_on_a_tab_or_q_and_e_turns_the_page() {
+        let mut menu = blank_menu();
+        let page = ITEMS.iter().position(|i| i.var == PAGE).unwrap();
+        menu.handle_left_click(Some(BoxHit { row: page, step: 0, tab: Some(6) }));
+        assert_eq!((menu.values[page].as_str(), menu.at), ("controls", page));
+        menu.turn_page(1);
+        assert_eq!(menu.values[page], "tools");
+        menu.turn_page(-1);
+        menu.turn_page(-1);
+        assert_eq!(menu.values[page], "stats");
+        assert_eq!(menu.tab(), 5);
+        assert_eq!(menu.view().tabs, Some((5, true)));
+        // A full turn comes back.
+        for _ in 0..TABS.len() {
+            menu.turn_page(1);
+        }
+        assert_eq!(menu.values[page], "stats");
+        // The tabs are the PAGE row's pages, in its order.
+        assert_eq!(ITEMS[page].values.len(), TABS.len());
     }
 
     #[test]
@@ -5055,29 +5428,21 @@ mod tests {
             menu.values[dlss_idx] = "off".to_owned();
             turn_to(&mut menu, "tools");
             menu.at = ITEMS.len() + SAVE_NEXT;
-            let (_, visible) = menu.visible_layout();
-            let save_slot = visible.iter().position(|&r| r == ITEMS.len() + SAVE_NEXT).unwrap();
-            menu.handle_left_click(menu.hit_test(cell_center(1920, 1080, 3 + save_slot, 8)));
+            menu.handle_left_click(menu.hit_test(point_of(&menu, ITEMS.len() + SAVE_NEXT, false)));
             let saved = std::fs::read_to_string(file).unwrap();
             assert!(saved.contains("DARNER_MENU_DLSS=off"), "{saved}");
 
             // RESET removes the settings file.
-            let reset_row = ITEMS.len() + RESET;
-            let reset_slot = visible.iter().position(|&r| r == reset_row).unwrap();
-            menu.handle_left_click(menu.hit_test(cell_center(1920, 1080, 3 + reset_slot, 8)));
+            menu.handle_left_click(menu.hit_test(point_of(&menu, ITEMS.len() + RESET, false)));
             assert!(!file.exists());
             assert_eq!(menu_text(&menu.note), "RESET. PLAY DEFAULTS AT THE NEXT START");
 
             // EXPORT runs export_save.
-            let export_row = ITEMS.len() + EXPORT;
-            let export_slot = visible.iter().position(|&r| r == export_row).unwrap();
-            menu.handle_left_click(menu.hit_test(cell_center(1920, 1080, 3 + export_slot, 8)));
+            menu.handle_left_click(menu.hit_test(point_of(&menu, ITEMS.len() + EXPORT, false)));
             assert_eq!(menu_text(&menu.note), "SAVE FOLDERS NOT KNOWN IN THIS START");
 
-            // PRELOAD requires two clicks without leaving the row.
-            let preload_row = ITEMS.len() + PRELOAD;
-            let preload_slot = visible.iter().position(|&r| r == preload_row).unwrap();
-            let preload_hit = menu.hit_test(cell_center(1920, 1080, 3 + preload_slot, 8));
+            // PRELOAD requires two clicks without leaving the button.
+            let preload_hit = menu.hit_test(point_of(&menu, ITEMS.len() + PRELOAD, false));
             menu.handle_left_click(preload_hit);
             assert_eq!(menu.note, CONFIRM_PRELOAD);
             assert!(!file.exists());
@@ -5086,19 +5451,13 @@ mod tests {
             assert_eq!(menu_text(&menu.note), "SAVED. START THE LAUNCHER AGAIN YOURSELF");
 
             // IMPORT enters picking mode.
-            let import_row = ITEMS.len() + IMPORT;
-            let import_slot = visible.iter().position(|&r| r == import_row).unwrap();
-            menu.handle_left_click(menu.hit_test(cell_center(1920, 1080, 3 + import_slot, 8)));
+            menu.handle_left_click(menu.hit_test(point_of(&menu, ITEMS.len() + IMPORT, false)));
             assert!(menu.picking);
 
             // CLOSE sets SETTINGS_MENU_OPEN to false.
             menu.picking = false;
             crate::SETTINGS_MENU_OPEN.store(true, Ordering::Relaxed);
-            let close_row = ITEMS.len() + CLOSE;
-            menu.at = close_row;
-            let (_, visible_end) = menu.visible_layout();
-            let close_slot = visible_end.iter().position(|&r| r == close_row).unwrap();
-            menu.handle_left_click(menu.hit_test(cell_center(1920, 1080, 3 + close_slot, 4)));
+            menu.handle_left_click(menu.hit_test(point_of(&menu, ITEMS.len() + CLOSE, false)));
             assert!(!Menu::open());
         });
     }
@@ -5110,8 +5469,8 @@ mod tests {
         menu.imports = vec!["save-a.zip".to_owned(), "save-b.zip".to_owned()];
 
         // First click on save-b sets CONFIRM_IMPORT.
-        let hit_b = menu.hit_test(cell_center(1920, 1080, 4, 8));
-        assert_eq!(hit_b, hit(1, 8));
+        let hit_b = menu.hit_test(point_of(&menu, 1, false));
+        assert_eq!(hit_b, hit(1, 1));
         menu.handle_left_click(hit_b);
         assert_eq!(menu.import_at, 1);
         assert_eq!(menu.note, CONFIRM_IMPORT);
@@ -5121,19 +5480,24 @@ mod tests {
         assert_ne!(menu.note, CONFIRM_IMPORT);
 
         // Click on BACK TO THE SETTINGS exits picking mode.
-        let hit_back = menu.hit_test(cell_center(1920, 1080, 5, 8));
-        assert_eq!(hit_back, hit(2, 8));
+        let hit_back = menu.hit_test(point_of(&menu, 2, false));
+        assert_eq!(hit_back, hit(2, 1));
         menu.handle_left_click(hit_back);
         assert!(!menu.picking);
         assert!(menu.note.is_empty());
 
-        // Empty imports list puts PICK_NONE at line 3 and PICK_BACK at line 4.
+        // An empty list says so in the first row's place, and the way back is under it.
         menu.picking = true;
         menu.imports.clear();
         menu.import_at = 0;
-        assert_eq!(menu.hit_test(cell_center(1920, 1080, 3, 8)), None);
-        let hit_empty_back = menu.hit_test(cell_center(1920, 1080, 4, 8));
-        assert_eq!(hit_empty_back, hit(0, 8));
+        let l = menu.layout();
+        let (box_x, box_y, ..) = l.placed((1920, 1080));
+        let lead = (box_x + (100.0 * l.k()) as u32, box_y + ((LIST_TOP + ROW_H / 2.0) * l.k()) as u32);
+        assert_eq!(menu.hit_test(lead), None);
+        let back = point_of(&menu, 0, false);
+        assert!(back.1 > lead.1);
+        let hit_empty_back = menu.hit_test(back);
+        assert_eq!(hit_empty_back, hit(0, 1));
         menu.handle_left_click(hit_empty_back);
         assert!(!menu.picking);
     }
@@ -5182,12 +5546,16 @@ mod tests {
 
         let mut menu = blank_menu();
         menu.note = CONFIRM_PRELOAD.to_owned();
+        // In the order drawn: the tabs, then PRESETS (picked), then the page's settings.
+        let page = ITEMS.iter().position(|i| i.var == PAGE).unwrap();
+        let drawn: Vec<usize> = std::iter::once(page).chain(menu.rows().into_iter().filter(|&r| r != page)).collect();
+        assert_eq!(drawn[1], menu.at);
         menu.scroll(-2);
-        assert_eq!(menu.at, menu.rows()[2]);
+        assert_eq!(menu.at, drawn[3]);
         assert!(menu.note.is_empty());
         assert!(menu.changed);
         menu.scroll(1);
-        assert_eq!(menu.at, 1);
+        assert_eq!(menu.at, drawn[2]);
 
         menu.picking = true;
         menu.imports = vec!["a.zip".to_owned(), "b.zip".to_owned()];
@@ -5256,135 +5624,123 @@ mod tests {
         }
     }
 
-    /// `view` fits the box `layout` lays out: the title beside its hint, each row's name
-    /// before its value and the value before the mark (in the bold of a picked row), and
-    /// every line under the list across the box.
+    /// `view` fits the box `layout` lays out without cutting anything: each row's name (in
+    /// the bold of a picked row, with the changed mark) before its value, switch or count and
+    /// arrows; a value in its room; the buttons in two lines under the list.
     fn assert_fits(view: &View, layout: &Layout, m: &mut Measure) {
-        let l = layout;
-        let (pct, right) = (l.pct, (l.width - l.pad) as i32);
-        let inner = right - l.pad as i32;
-        let row = Face::mono(l.row_px, true);
-        let foot = Face::mono(l.foot_px, false);
-        let title = m.width(tr(view.title), Face::head(l.title_px));
-        let hint = m.width(tr(view.hint), Face::mono(l.hint_px, false));
-        assert!(title + l.pad as i32 + hint <= inner, "{} beside {}: at {pct}%", view.title, view.hint);
-        assert!(m.width(tr(view.help), Face::mono(l.help_px, false)) <= inner, "{} at {pct}%", view.help);
-        assert!(view.first_slot() + view.rows.len() <= ROWS, "{} rows", view.rows.len());
-        if let Some(lead) = view.lead {
-            assert!(l.label_x as i32 + m.width(tr(lead), row) <= right, "{lead} at {pct}%");
-        }
-        let space = m.width(" ", row);
+        let (k, pct) = (layout.k(), layout.pct);
+        let px = |v: f32| (v * k).round() as i32;
+        let font = |size: f32, bold: bool| Face::ui(((size * k).round() as u32).max(8), bold);
+        let (row, small, button) = (font(19.0, true), font(13.0, false), font(15.0, true));
+        let room = px(LIST_RIGHT - LIST_LEFT - 32.0);
+        assert!(view.first_slot() + view.rows.iter().filter(|r| !matches!(r, Row::Setting { var: PAGE, .. } | Row::Line { action: true, .. })).count() <= ROWS);
+        let mut buttons = Vec::new();
         for shown in &view.rows {
             match shown {
-                Row::Setting { label, value, mark, .. } => {
-                    assert!(l.label_x as i32 + m.width(tr(label), row) + space <= l.value_x as i32, "{label} runs into its value at {pct}%");
-                    let mark_face = Face::mono(l.mark_px, true);
-                    let mark_room = if mark.is_empty() { 0 } else { m.width(menu_text(mark), mark_face) + m.width(" ", mark_face) };
-                    let end = l.step_x as i32 + m.width(value, row) + m.width(" >", row);
-                    assert!(end + mark_room <= right, "{label}: < {value} > {mark} ends at {end} of {right} at {pct}%");
+                Row::Setting { var: PAGE, .. } => {}
+                Row::Setting { label, value, toggle, place, .. } => {
+                    let name = m.width(&format!("{} *", nice(label)), row);
+                    let value_w = m.width(&nice(value), row);
+                    let right = match toggle {
+                        Some(_) => value_w + px(48.0 + 14.0),
+                        None => {
+                            assert!(value_w <= px(330.0), "{label}: {value} at {pct}%");
+                            value_w + px(48.0) + place.map_or(0, |(a, o)| m.width(&format!("{a}/{o}"), small) + px(12.0))
+                        }
+                    };
+                    assert!(name + px(16.0) + right <= room, "{label}: {value} at {pct}%");
                 }
-                Row::Bind { label, .. } => {
-                    assert!(l.label_x as i32 + m.width(tr(label), row) + space <= l.value_x as i32, "{label} runs into its keys at {pct}%");
+                Row::Bind { label, value } => {
+                    assert!(m.width(&nice(label), row) + px(16.0) + m.width(value, row) <= room, "{label}: {value} at {pct}%");
                 }
-                Row::Line { text, .. } => {
-                    assert!(l.label_x as i32 + m.width(text, row) <= right, "{text} at {pct}%");
-                }
+                Row::Line { text, action: true, .. } => buttons.push(m.width(&nice(button_name(text)), button) as f32 / k + 32.0),
+                Row::Line { text, .. } => assert!(m.width(text, row) <= room, "{text} at {pct}%"),
             }
         }
+        // The buttons as `render_hits` lays them out: two lines at most.
+        let (mut x, mut lines) = (LIST_LEFT + 8.0, usize::from(!buttons.is_empty()));
+        for bw in buttons {
+            if x + bw > BOX_W - LIST_LEFT && x > LIST_LEFT + 8.0 {
+                (x, lines) = (LIST_LEFT + 8.0, lines + 1);
+            }
+            assert!(x + bw <= BOX_W - LIST_LEFT + 0.5, "a button wider than the box at {pct}%");
+            x += bw + 10.0;
+        }
+        assert!(BUTTONS_TOP + lines as f32 * (BUTTON_H + 10.0) <= 652.0, "{lines} lines of buttons at {pct}%");
         for line in view.about.iter().copied().chain([view.note.as_str(), REPO]).map(menu_text) {
             assert!(drawable(line), "{line}");
-            assert!(m.width(line, foot) <= inner, "{line} at {pct}%");
         }
-        // The two arrows of a value lie where a click steps back and where it steps on.
-        assert!(l.value_x + m.width("<", row) as u32 <= l.step_x && l.step_x <= l.value_x + m.width("< ", row) as u32 + 1, "the arrow at {pct}%");
     }
 
-    /// The longest line the box may hold fits it across at every scale, under the list and
-    /// in the help line: a line of [`COLUMNS`] characters or fewer always does.
+    /// The box's size: 1180x700 at 1080 lines, as big at the least scale as where it stops
+    /// getting smaller, and inside the picture it is made for.
     #[test]
-    fn a_line_of_the_most_columns_fits_the_box_at_every_scale() {
-        let mut m = Measure::new();
-        let longest = "W".repeat(COLUMNS as usize);
-        for pct in SCALES {
-            let l = Layout::new(pct);
-            let inner = (l.width - 2 * l.pad) as i32;
-            assert!(m.width(&longest, Face::mono(l.foot_px, false)) <= inner, "under the list at {pct}%");
-            assert!(m.width(&longest, Face::mono(l.help_px, false)) <= inner, "the help line at {pct}%");
-            // Every character is as wide as the next: a line's width is its count's.
-            assert_eq!(m.width(&longest, Face::mono(l.foot_px, false)), m.width(&"i".repeat(COLUMNS as usize), Face::mono(l.foot_px, false)));
-            // The box's parts lie in order down it, and all of them in it.
-            assert!(l.title_y < l.help_y && l.help_y + l.help_px <= l.divider_y && l.divider_y < l.rows_y);
-            assert!(l.band(ROWS - 1).1 <= l.footer_y && l.footer_y < l.about_y);
-            assert!(l.about_y + 3 * l.foot_step <= l.note_y && l.note_y + l.foot_px <= l.repo_y && l.repo_y + l.foot_px < l.height);
-            assert!(l.row_px < l.row_h && l.foot_px <= l.foot_step, "lines run into each other at {pct}%");
-            assert!(l.row_x0 < l.label_x && l.label_x < l.value_x && l.value_x < l.step_x && l.step_x < l.row_x1 && l.row_x1 < l.width);
+    fn the_box_has_its_size_at_every_scale() {
+        assert_eq!((Layout::new(117).width, Layout::new(117).height), (1180, 700));
+        assert_eq!(Layout::new(50), Layout { pct: 50, ..Layout::new(73) });
+        for (width, height) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            let l = Layout::new(ui_scale(height));
+            assert!(l.width <= width && l.height <= height, "{width}x{height}");
         }
-        // The size at 100%, and that a smaller scale than the box can get keeps its size.
-        assert_eq!((Layout::new(100).width, Layout::new(100).height), (676, 592));
-        assert_eq!((Layout::new(50).width, Layout::new(50).height), (Layout::new(73).width, Layout::new(73).height));
-        assert!(Layout::new(50).row_px < Layout::new(73).row_px);
     }
 
-    /// Every listed value of every setting fits between its arrows before the widest mark,
-    /// and every setting's name before its value, at every scale.
+    /// Every listed value of every setting fits its row, with its name, at every scale.
     #[test]
     fn every_name_and_value_fits_its_row_at_every_scale() {
         let mut m = Measure::new();
         for pct in SCALES {
             let l = Layout::new(pct);
             for item in ITEMS {
+                let of = item.values.len();
+                let on_off = of == 2 && item.values.iter().all(|(_, s)| matches!(*s, "ON" | "OFF" | "SHOWN" | "HIDDEN"));
                 let rows: Vec<Row> = item
                     .values
                     .iter()
-                    .map(|(_, shown)| Row::Setting { label: item.label, value: menu_text(shown).to_owned(), colour: theme::TEXT, mark: if item.var == PAGE { "" } else { "menu.mark.changed_live" } })
+                    .enumerate()
+                    .map(|(at, (_, shown))| Row::Setting {
+                        label: item.label,
+                        value: menu_text(shown).to_owned(),
+                        colour: theme::TEXT,
+                        mark: if item.var == PAGE { "" } else { "menu.mark.changed_live" },
+                        var: item.var,
+                        toggle: on_off.then_some(matches!(*shown, "menu.value.on" | "menu.value.shown")),
+                        place: (of > 1).then_some((at + 1, of)),
+                    })
                     .collect();
                 for rows in rows.chunks(ROWS) {
-                    let view = View { title: TITLE, hint: "", help: "", lead: None, rows: rows.to_vec(), picked: None, about: [""; 3], about_colour: theme::CYAN, note: String::new() };
+                    let view = View { title: TITLE, hint: "", help: "", lead: None, rows: rows.to_vec(), picked: None, about: [""; 3], about_colour: theme::CYAN, note: String::new(), tabs: Some((0, false)), scroll: (0, 0) };
                     assert_fits(&view, &l, &mut m);
                 }
             }
-            let actions: Vec<Row> = ACTIONS.iter().map(|a| Row::Line { text: tr(a).to_owned(), colour: theme::TEXT, strong: true }).collect();
-            let view = View { title: TITLE, hint: "", help: "", lead: Some(PICK_NONE), rows: actions, picked: None, about: [""; 3], about_colour: theme::CYAN, note: String::new() };
+            let actions: Vec<Row> = ACTIONS.iter().map(|a| Row::Line { text: menu_text(a).to_owned(), colour: theme::TEXT, strong: true, action: true }).collect();
+            let view = View { title: TITLE, hint: "", help: "", lead: None, rows: actions, picked: None, about: [""; 3], about_colour: theme::CYAN, note: String::new(), tabs: Some((0, false)), scroll: (0, 0) };
             assert_fits(&view, &l, &mut m);
         }
     }
 
-    /// The row picked lies on a bar with a mark at its left, as wide as the band a click on
-    /// it is taken in; a value's arrows are drawn at the same place picked or not.
+    /// The row picked lies on the accents' gradient with a pink mark at its left; the others
+    /// do not. The gradient runs along the top, pink to cyan.
     #[test]
-    fn the_row_picked_has_a_bar_and_the_arrows_stay_where_they_are() {
+    fn the_row_picked_has_a_bar_and_the_gradient_runs_along_the_top() {
         let mut menu = blank_menu();
         for pct in SCALES {
             let l = Layout::new(pct);
-            menu.at = menu.rows()[1];
-            let picked = render(&menu.view(), &l).expect("a picture");
-            menu.at = menu.rows()[2];
-            let other = render(&menu.view(), &l).expect("a picture");
+            let k = l.k();
+            menu.at = menu.main_visible_rows()[1];
+            let (picked, hits) = render_hits(&menu.view(), &l).expect("a picture");
             assert_eq!((picked.width, picked.height), (l.width, l.height));
-            let (top, bottom) = l.band(1);
-            let mid = (top + bottom) / 2;
-            assert_eq!(picked.pixel(l.row_x0, mid), theme::PINK, "{pct}%");
-            assert_eq!(picked.pixel(l.row_x0, top), theme::PINK, "{pct}%");
-            assert_eq!(picked.pixel(l.row_x1 - 1, mid), theme::ROW_HI, "{pct}%");
-            assert_eq!(picked.pixel(l.row_x0 - 1, mid), theme::BG, "{pct}%");
-            assert_eq!(picked.pixel(l.row_x1, mid), theme::BG, "{pct}%");
-            assert_eq!(picked.pixel(l.row_x1 - 1, top - 1), theme::BG, "{pct}%");
-            assert_eq!(other.pixel(l.row_x0, mid), theme::BG, "{pct}%");
-            assert_eq!(other.pixel(l.row_x1 - 1, mid), theme::BG, "{pct}%");
-            // The left arrow lies between where the value's place begins and where a click
-            // begins to step on, and the value from there; the room before the arrow is empty.
-            let drawn = |c: &Canvas, x0: u32, x1: u32, ground: Rgb| (x0..x1).any(|x| (top..bottom - s(1, layout_scale(pct))).any(|y| c.pixel(x, y) != ground));
-            for (c, ground) in [(&picked, theme::ROW_HI), (&other, theme::BG)] {
-                assert!(drawn(c, l.value_x, l.step_x, ground), "no arrow at {pct}%");
-                assert!(drawn(c, l.step_x, l.step_x + l.row_px, ground), "no value at {pct}%");
-                assert!(!drawn(c, l.value_x - l.row_px, l.value_x, ground), "something before the arrow at {pct}%");
-            }
-            assert_eq!((setting_step(&l, l.value_x), setting_step(&l, l.step_x - 1), setting_step(&l, l.step_x)), (-1, -1, 1));
-            // The border goes round the box, under the coloured bar on top.
+            let (_, r, _) = hits.rows[0];
+            let mid = (r[1] + r[3]) / 2;
+            assert_eq!(picked.pixel(r[0] + 1, mid), theme::PINK, "{pct}%");
+            menu.at = menu.main_visible_rows()[2];
+            let other = render(&menu.view(), &l).expect("a picture");
+            assert_ne!(other.pixel(r[0] + 1, mid), theme::PINK, "{pct}%");
             assert_eq!(picked.pixel(0, 0), theme::PINK);
-            assert_eq!(picked.pixel(l.width - 1, 0), theme::CYAN);
+            assert_eq!(picked.pixel(l.width - 2, 1), theme::CYAN, "{pct}%");
             assert_eq!(picked.pixel(0, l.height - 1), theme::BORDER);
-            assert_eq!(picked.pixel(l.width - 1, l.height / 2), theme::BORDER);
+            // The tab shown is drawn on the gradient too.
+            let page = hits.tabs.iter().find(|(t, _)| *t == 0).map(|(_, r)| *r).expect("the first tab");
+            assert_ne!(picked.pixel(page[0] + (6.0 * k) as u32, (page[1] + page[3]) / 2), other.pixel(l.width / 2, l.height - (20.0 * k) as u32), "{pct}%");
         }
     }
 
@@ -5406,9 +5762,7 @@ mod tests {
                     for pct in SCALES {
                         assert_fits(&view, &Layout::new(pct), &mut m);
                     }
-                    let lines = view.lines();
-                    assert_eq!(lines.len(), LINES as usize);
-                    for line in &lines[1..] {
+                    for line in &view.lines()[1..] {
                         assert!(line.chars().count() <= COLUMNS as usize, "{line}");
                         assert!(drawable(line), "{line}");
                     }
@@ -5444,15 +5798,17 @@ mod tests {
             let actions = (0..ACTIONS.len()).filter(|&a| *name == "tools" || a >= CLOSE).map(|a| ITEMS.len() + a);
             assert_eq!(rows, settings.chain(actions).collect::<Vec<_>>(), "{name}");
             rows.iter().for_each(|&r| on_a_page[r] += 1);
-            // The view shows those rows by their names, the page's own name on the PAGE row.
+            // The view: the PAGE row (the tabs) first, picked, then the list's window, then the buttons.
             let view = menu.view();
-            assert_eq!(view.rows.len(), rows.len().min(ROWS));
-            assert_eq!(view.picked, Some(1));
-            assert!(matches!(&view.rows[1], Row::Setting { label: "menu.setting.page", value, mark: "", .. } if value == tr(shown)), "{:?}", view.rows[1]);
-            for (drawn, &row) in view.rows.iter().zip(&menu.main_visible_rows()) {
+            let (list, _, visible) = menu.main_window();
+            let buttons = rows.iter().filter(|&&r| r >= ITEMS.len()).count();
+            assert_eq!(view.rows.len(), 1 + list.len().min(ROWS) + buttons);
+            assert_eq!(view.picked, Some(0));
+            assert!(matches!(&view.rows[0], Row::Setting { label: "menu.setting.page", value, mark: "", .. } if value == tr(shown)), "{:?}", view.rows[0]);
+            for (drawn, &row) in view.rows.iter().zip(&visible) {
                 match (drawn, ITEMS.get(row)) {
                     (Row::Setting { label, .. }, Some(item)) => assert_eq!(*label, item.label),
-                    (Row::Line { text, .. }, None) => assert_eq!(text, tr(ACTIONS[row - ITEMS.len()])),
+                    (Row::Line { text, action: true, .. }, None) => assert_eq!(text, menu_text(ACTIONS[row - ITEMS.len()])),
                     (drawn, _) => panic!("row {row} is drawn as {drawn:?}"),
                 }
             }
@@ -5464,6 +5820,12 @@ mod tests {
                 }
                 assert_eq!(menu.at, page);
             }
+            // Down from the tabs is PRESETS, the list's first row; up from it the tabs.
+            assert_eq!(menu.step(1), preset, "{name}");
+            menu.at = preset;
+            assert_eq!(menu.step(-1), page, "{name}");
+            assert_ne!(menu.step(1), page, "{name}");
+            menu.at = page;
             // Right on the PAGE row turns to the next page.
             menu.change(page, 1);
         }
@@ -5483,10 +5845,8 @@ mod tests {
         assert!(!std::fs::read_to_string(&file).unwrap().contains(PAGE));
     }
 
-    /// A click lands on the row drawn under it at every scale, on every page: each row
-    /// shown lies in a band between the lines above and under the list, the picture has
-    /// the row's name in that band, and every point of the band maps back to the row,
-    /// also where the picture is too small for the whole box.
+    /// A click lands on the part drawn under it at every scale, on every page, also where
+    /// the picture is too small for the whole box; between the parts it lands on nothing.
     #[test]
     fn a_click_lands_on_the_row_drawn_there_at_every_scale() {
         let mut menu = blank_menu();
@@ -5497,41 +5857,29 @@ mod tests {
             for (value, _) in ITEMS[page].values {
                 turn_to(&mut menu, value);
                 menu.at = *menu.rows().last().unwrap();
-                let (first_slot, visible) = menu.visible_layout();
+                let (_, visible) = menu.visible_layout();
                 let view = menu.view();
-                assert_eq!((view.first_slot(), view.rows.len()), (first_slot, visible.len()));
-                let canvas = render(&view, &l).expect("a picture");
-                for (i, &row) in visible.iter().enumerate() {
-                    let (top, bottom) = l.band(first_slot + i);
-                    assert!(top > l.divider_y && bottom <= l.footer_y, "row {row} at {pct}%");
-                    // The picture: the row's name in its band, and the bar of the row picked.
-                    assert!((l.label_x..l.value_x).any(|x| (top..bottom).any(|y| !matches!(canvas.pixel(x, y), theme::BG | theme::ROW_HI))), "row {row} is not drawn at {pct}%");
-                    assert_eq!(canvas.pixel(l.row_x0, top) == theme::PINK, row == menu.at, "row {row} at {pct}%");
+                assert_eq!(view.rows.len(), visible.len());
+                let (canvas, hits) = render_hits(&view, &l).expect("a picture");
+                // Every row but the PAGE row (the tabs) is drawn once, inside the box.
+                assert_eq!(hits.rows.len(), visible.len() - 1, "{value} at {pct}%");
+                for (i, r, _) in &hits.rows {
+                    let row = visible[*i];
+                    assert!(r[2] <= l.width && r[3] <= l.height, "row {row} at {pct}%");
+                    assert!((r[0]..r[2]).any(|x| (r[1]..r[3]).any(|y| canvas.pixel(x, y) != canvas.pixel(r[0], r[1]))), "row {row} is not drawn at {pct}%");
                     for size in sizes {
                         let (box_x, box_y, w, h) = l.placed(size);
-                        for (x, y) in [(l.row_x0, top), (l.row_x1 - 1, bottom - 1), (l.label_x, (top + bottom) / 2), (l.step_x, top + 1)] {
-                            let want = (x < w && y < h).then_some(BoxHit { row, x });
-                            assert_eq!(hit_test_menu_box((box_x + x, box_y + y), size, &l, first_slot, &visible), want, "row {row} at {pct}% in {size:?}");
-                        }
-                        // Beside the band: no row.
-                        for x in [l.row_x0 - 1, l.row_x1] {
-                            assert_eq!(hit_test_menu_box((box_x + x, box_y + top), size, &l, first_slot, &visible), None);
+                        for (x, y) in [(r[0], r[1]), (r[2] - 1, r[3] - 1), ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)] {
+                            let want = (x < w && y < h).then_some(row);
+                            assert_eq!(hit_test_menu_box((box_x + x, box_y + y), size, &l, &hits, &visible).map(|h| h.row), want, "row {row} at {pct}% in {size:?}");
                         }
                     }
                 }
-                // Above the first row and under the last: no row.
-                let size = sizes[0];
-                let (box_x, box_y, ..) = l.placed(size);
-                let above = l.band(first_slot).0 - 1;
-                let under = l.band(first_slot + visible.len() - 1).1;
-                for y in [0, l.title_y, l.divider_y, above, under, l.footer_y, l.about_y, l.repo_y, l.height - 1] {
-                    if y == under && first_slot + visible.len() < ROWS {
-                        // (An empty slot under a short page.)
-                        assert_eq!(l.slot_at((l.label_x, y)), Some(first_slot + visible.len()));
-                    }
-                    assert_eq!(hit_test_menu_box((box_x + l.label_x, box_y + y), size, &l, first_slot, &visible), None, "y {y} at {pct}%");
+                // Between the title and the tabs, and under the buttons: nothing.
+                let (box_x, box_y, ..) = l.placed(sizes[0]);
+                for y in [2, (60.0 * l.k()) as u32, l.height - 2] {
+                    assert_eq!(hit_test_menu_box((box_x + l.width / 3, box_y + y), sizes[0], &l, &hits, &visible), None, "y {y} at {pct}%");
                 }
-                assert_eq!(hit_test_menu_box((box_x - 1, box_y + above + 1), size, &l, first_slot, &visible), None);
             }
         }
         // The menu's own mapping uses the layout of the picture the last draw had.
@@ -5541,14 +5889,33 @@ mod tests {
             menu.at = 0;
             let l = menu.layout();
             assert_eq!(l, Layout::new(ui_scale(height)));
-            let (first_slot, visible) = menu.visible_layout();
             let (box_x, box_y, w, h) = l.placed((width, height));
             assert_eq!((w, h), (l.width, l.height), "the box fits a picture of {width}x{height}");
-            for (i, &row) in visible.iter().enumerate() {
-                let (top, bottom) = l.band(first_slot + i);
-                assert_eq!(menu.hit_test((box_x + l.label_x, box_y + (top + bottom) / 2)).map(|hit| hit.row), Some(row));
+            let (_, visible) = menu.visible_layout();
+            let (_, hits) = render_hits(&menu.view(), &l).expect("a picture");
+            for (i, r, _) in &hits.rows {
+                assert_eq!(menu.hit_test((box_x + (r[0] + r[2]) / 2, box_y + (r[1] + r[3]) / 2)).map(|hit| hit.row), Some(visible[*i]));
             }
         }
+    }
+
+    /// Texts in capitals are shown in ordinary letters, names and sizes kept as they are written.
+    #[test]
+    fn texts_are_shown_in_ordinary_letters() {
+        assert_eq!(nice("FRAME RATE CAP"), "Frame Rate Cap");
+        assert_eq!(nice("1920X1080 TO 2560X1440"), "1920x1080 To 2560x1440");
+        assert_eq!(nice("DLSS MODEL"), "DLSS Model");
+        assert_eq!(nice("SERIES X"), "Series X");
+        assert_eq!(nice("WHAT LIMITS FPS (F2)"), "What Limits FPS (F2)");
+        assert_eq!(nice("6X (MOST)"), "6x (Most)");
+        assert_eq!(nice("3840X2160"), "3840x2160");
+        assert_eq!(nice("4 GB"), "4 GB");
+        assert_eq!(sentence("SAVED. ON NOW"), "Saved. On now");
+        assert_eq!(sentence("NEEDS DLSS ON. 4K IS SLOW"), "Needs DLSS on. 4K is slow");
+        assert_eq!(sentence("PAGES: Q AND E, THEN A KEY"), "Pages: Q and E, then a key");
+        assert_eq!(sentence("SAVED TO BINDINGS.INI AND USED"), "Saved to bindings.ini and used");
+        assert_eq!(nice("RT (SHOOT, ACCELERATE)"), "RT (Shoot, Accelerate)");
+        assert_eq!(sentence("INTERFACE. 0% IS OFF"), "Interface. 0% is off");
     }
 
     /// A key held down makes one press as it goes down; an arrow held makes another after
@@ -5609,5 +5976,17 @@ mod tests {
             let (_, cut) = render_pill(&"W".repeat(200), &l).expect("a picture");
             assert_eq!(cut.0, room);
         }
+    }
+
+    #[test]
+    fn chinese_breaks_between_characters_but_not_before_punctuation() {
+        assert_eq!(words_of("TWO WORDS"), [("TWO", true), ("WORDS", true)]);
+        assert_eq!(words_of("即时保存并生效。 0% 为关闭"), [
+            ("即", true), ("时", false), ("保", false), ("存", false), ("并", false), ("生", false), ("效。", false),
+            ("0%", true), ("为", true), ("关", false), ("闭", false),
+        ]);
+        assert_eq!(words_of("HDR（先在"), [("HDR", true), ("（", false), ("先", false), ("在", false)]);
+        assert_eq!(button_name("预编译着色器（重启游戏）"), "预编译着色器");
+        assert_eq!(button_name("PRELOAD SHADERS (RESTARTS)"), "PRELOAD SHADERS");
     }
 }

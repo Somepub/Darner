@@ -1,4 +1,4 @@
-# Fetches the AMD files FSR 3 frame generation needs (about 30 MB) from AMD's own GitHub (the FidelityFX SDK,
+# Fetches the AMD files for FSR 3 frame generation and the FSR 4 upscaler (about 85 MB) from AMD's own GitHub (the FidelityFX SDK,
 # GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) into a fidelityfx folder: by default amd-sdk\FidelityFX\bin here
 # (git-ignored), where scripts\play-nvidia.ps1 looks for them; `darner get-fsr` names one under
 # %LOCALAPPDATA%\darner. They are AMD's, under AMD's licence (saved beside them: read it); this repository does
@@ -31,7 +31,7 @@ function Get-File([string]$Url, [string]$To) {
     $part
 }
 
-Write-Host "AMD FSR 3 frame generation (FidelityFX SDK $Tag), from github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK (about 30 MB):"
+Write-Host "AMD FSR 3 frame generation and FSR 4 upscaler (FidelityFX SDK $Tag), from github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK (about 85 MB):"
 New-Item -ItemType Directory -Force $bin | Out-Null
 foreach ($name in $files.Keys) {
     $to = Join-Path $bin $name

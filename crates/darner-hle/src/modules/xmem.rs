@@ -2930,6 +2930,12 @@ fn alias_runs() -> bool {
 pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
     let _costed = Costed::begin(None);
     lift_thread();
+    // What is unmapped leaves the ray tracing's tables once, at the end.
+    darner_gpu::title_memory_freed_gathered(|| map_aliases_gathered(ranges))
+}
+
+/// [`map_aliases`], within `darner_gpu::title_memory_freed_gathered`.
+fn map_aliases_gathered(ranges: &[(u64, u64, u64)]) -> bool {
     if side_by_side() <= 1 {
         return one_after_another(ranges);
     }

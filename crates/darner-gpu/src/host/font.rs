@@ -13,10 +13,11 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 /// A colour (sRGB, 0 to 255 each).
 pub(super) type Rgb = (u8, u8, u8);
 
-/// The faces: headings, and the rows and numbers that line up.
-pub(super) const HEAD: &str = "Segoe UI";
+/// The faces: the rows and numbers that line up.
 pub(super) const MONO: &str = "Consolas";
 const CJK: &str = "Microsoft YaHei UI";
+/// The settings menu's face (Windows' own; GDI falls back to another where it is missing).
+pub(super) const UI: &str = "Bahnschrift";
 
 /// The colours of every box.
 pub(super) mod theme {
@@ -167,8 +168,8 @@ impl Face {
         Face { name: MONO, px, bold }
     }
 
-    pub(super) const fn head(px: u32) -> Face {
-        Face { name: HEAD, px, bold: true }
+    pub(super) const fn ui(px: u32, bold: bool) -> Face {
+        Face { name: UI, px, bold }
     }
 
     fn for_text(self, text: &str) -> Face {
@@ -194,6 +195,25 @@ fn with_text_utf16<R>(text: &str, use_text: impl FnOnce(&[u16]) -> R) -> R {
         count += 1;
     }
     use_text(&short[..=count])
+}
+
+/// `a` running into `b` by `t` (0 to 1).
+pub(super) fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let m = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t.clamp(0.0, 1.0)).round() as u8;
+    (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+}
+
+/// `colour` laid over the pixel `px` (blue, green, red, unused) by `alpha`.
+fn over(px: &mut [u8], colour: Rgb, alpha: f32) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.0 {
+        return;
+    }
+    let m = |old: u8, new: u8| (f32::from(old) + (f32::from(new) - f32::from(old)) * a).round() as u8;
+    px[0] = m(px[0], colour.2);
+    px[1] = m(px[1], colour.1);
+    px[2] = m(px[2], colour.0);
+    px[3] = 0xFF;
 }
 
 /// A picture in memory that GDI draws into: 32 bits a pixel (blue, green, red, unused), the
@@ -311,12 +331,86 @@ impl Canvas {
         }
     }
 
+    /// The pixels from `x0` to `x1` and `y0` to `y1` (fractions of a pixel count, as far as
+    /// they are covered), in a colour that runs from `left` to `right` across them and over
+    /// what is there by `alpha_left` to `alpha_right`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn shade(&mut self, (x0, y0, x1, y1): (f32, f32, f32, f32), left: Rgb, right: Rgb, alpha_left: f32, alpha_right: f32) {
+        let (w, h) = (self.width as i32, self.height as i32);
+        let span = (x1 - x0).max(1.0);
+        let buf = self.pixels_mut();
+        for py in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
+            let cover_y = ((py + 1) as f32).min(y1) - (py as f32).max(y0);
+            for px in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(w) {
+                let cover_x = ((px + 1) as f32).min(x1) - (px as f32).max(x0);
+                let t = ((px as f32 + 0.5 - x0) / span).clamp(0.0, 1.0);
+                let alpha = (alpha_left + (alpha_right - alpha_left) * t) * cover_x.clamp(0.0, 1.0) * cover_y.clamp(0.0, 1.0);
+                let at = (py * w + px) as usize * 4;
+                over(&mut buf[at..at + 4], mix(left, right, t), alpha);
+            }
+        }
+    }
+
+    /// A rectangle with rounded corners of `radius` and smoothed edges, filled with a colour
+    /// that runs from `left` to `right` across it (or only its outline, `line` wide), over
+    /// what is there by `alpha`. In pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn round_rect(&mut self, (x0, y0, x1, y1): (f32, f32, f32, f32), radius: f32, left: Rgb, right: Rgb, alpha: f32, line: Option<f32>) {
+        let (w, h) = (self.width as i32, self.height as i32);
+        let r = radius.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let (hx, hy) = ((x1 - x0) / 2.0 - r, (y1 - y0) / 2.0 - r);
+        let span = (x1 - x0).max(1.0);
+        let buf = self.pixels_mut();
+        for py in ((y0.floor() as i32) - 1).max(0)..((y1.ceil() as i32) + 1).min(h) {
+            for px in ((x0.floor() as i32) - 1).max(0)..((x1.ceil() as i32) + 1).min(w) {
+                let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
+                // How far outside the rounded rectangle the pixel's middle lies (negative: inside).
+                let qx = (fx - cx).abs() - hx;
+                let qy = (fy - cy).abs() - hy;
+                let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+                let inside = (0.5 - outside).clamp(0.0, 1.0);
+                let cover = match line {
+                    None => inside,
+                    Some(l) => inside * (0.5 + outside + l).clamp(0.0, 1.0),
+                };
+                if cover > 0.0 {
+                    let t = ((fx - x0) / span).clamp(0.0, 1.0);
+                    let at = (py * w + px) as usize * 4;
+                    over(&mut buf[at..at + 4], mix(left, right, t), cover * alpha);
+                }
+            }
+        }
+    }
+
+    /// How wide and how high `text` is in `face`, in pixels.
+    pub(super) fn text_size(&mut self, text: &str, face: Face) -> (i32, i32) {
+        let utf16: Vec<u16> = if text.is_empty() { "Hg".encode_utf16().collect() } else { text.encode_utf16().collect() };
+        // Measured in the face it is drawn in (Chinese text: a Chinese face).
+        let size = self.with_face(face.for_text(text), |hdc| {
+            let mut size = GdiSize { cx: 0, cy: 0 };
+            // SAFETY: `utf16` holds the characters counted; room for the answer.
+            unsafe { GetTextExtentPoint32W(hdc, utf16.as_ptr(), utf16.len() as i32, &mut size) };
+            (size.cx, size.cy)
+        });
+        if text.is_empty() { (0, size.1) } else { size }
+    }
+
+    /// Draws `text` with its middle at height `mid`, its left edge (or, with `from_right`, its
+    /// right edge) at `x`, without a shadow. How wide it is.
+    pub(super) fn text_mid(&mut self, x: i32, mid: i32, text: &str, face: Face, color: Rgb, from_right: bool) -> i32 {
+        let (w, h) = self.text_size(text, face);
+        let left = if from_right { x - w } else { x };
+        self.text_from(left, mid - h / 2, text, face, color, 0, false);
+        w
+    }
+
     /// Runs `drawn` with `face` picked into the picture's device context.
     fn with_face<R>(&mut self, face: Face, drawn: impl FnOnce(*mut c_void) -> R) -> R {
         use windows::core::w;
         let (name, charset) = match face.name {
             CJK => (w!("Microsoft YaHei UI"), 134), // GB2312_CHARSET
-            HEAD => (w!("Segoe UI"), 0),
+            UI => (w!("Bahnschrift"), 0),
             _ => (w!("Consolas"), 0),
         };
         // SAFETY: a font of our own, picked for the call and deleted after it; `name` is a

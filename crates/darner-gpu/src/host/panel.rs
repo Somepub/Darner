@@ -512,7 +512,14 @@ fn generated(fps: f64, reading: crate::streamline::FramegenReading) -> StatRow {
             tr_format("panel.frame_generation.shown_fps", &[&format_args!("{:.1}", fps * f64::from(per))]),
             theme::MINT,
         ),
-        FramegenReading::Fsr => (tr("panel.metric.fsr3_frame_generation").to_owned(), tr("panel.frame_generation.fsr_target").to_owned(), theme::MINT),
+        FramegenReading::Fsr(version) => {
+            let label = match version {
+                Some(version) => tr_format("panel.metric.fsr_frame_generation_version", &[&version]),
+                None => tr("panel.metric.fsr_frame_generation").to_owned(),
+            };
+            (label, tr("panel.frame_generation.fsr_target").to_owned(), theme::MINT)
+        }
+        FramegenReading::FsrOffHdr => (tr("panel.metric.fsr_frame_generation").to_owned(), tr("panel.frame_generation.off_hdr").to_owned(), theme::AMBER),
     };
     StatRow::Metric { label, value, color, bold: true, small: false }
 }
@@ -545,6 +552,28 @@ fn upscaler(dlss: Option<(&str, Option<char>)>) -> StatRow {
         }
         None => metric("panel.metric.dlss", tr("panel.dlss.title_upscales").to_owned(), theme::MUTED),
     }
+}
+
+/// The upscaling row once AMD's PC FidelityFX upscaler was made: the version
+/// of the provider AMD's DLL chose (FSR 4.x, else FSR 3.1.x), and the scale
+/// while it upscales, else idle (such as on a loading screen).
+fn fsr_upscaler(version: &str, mode: Option<crate::streamline::Mode>, upscaling: bool) -> StatRow {
+    use crate::streamline::Mode;
+    if !upscaling {
+        return metric("panel.metric.fsr", format!("{version}  {}", tr("panel.fsr.idle")), theme::MUTED);
+    }
+    let scale = mode.map(|mode| match mode {
+        Mode::Dlaa => tr("panel.fsr.mode.native"),
+        Mode::Quality => tr("panel.dlss.mode.quality"),
+        Mode::Balanced => tr("panel.dlss.mode.balanced"),
+        Mode::Performance => tr("panel.dlss.mode.performance"),
+        Mode::UltraPerformance => tr("panel.dlss.mode.ultra_performance"),
+    });
+    let value = match scale {
+        Some(scale) => format!("{version}  {scale}"),
+        None => version.to_owned(),
+    };
+    metric("panel.metric.fsr", value, theme::MINT)
 }
 
 /// What a text is made from, beside [`Counters`] per frame (`c`): `ms` a frame's time,
@@ -726,7 +755,10 @@ fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (
         build: env!("DARNER_BUILD").to_owned(),
         scene: dlss.map(|(_, scene, ..)| scene),
         output: dlss.map_or([output.0, output.1], |(_, _, out, _)| out),
-        upscaler: upscaler(dlss.map(|(mode, _, _, preset)| (mode, preset))),
+        upscaler: match (dlss, crate::streamline::host_upscaler()) {
+            (None, Some((version, mode, upscaling))) => fsr_upscaler(&version, mode, upscaling),
+            _ => upscaler(dlss.map(|(mode, _, _, preset)| (mode, preset))),
+        },
         framegen: generated(1e3 / ms.max(0.001), crate::streamline::framegen_reading()),
         hdr: crate::host::hdr_display_info().filter(|_| super::hdr_active()).map(|[_, max, _]| max.round() as u32),
         rays,
@@ -1175,9 +1207,9 @@ impl Buffers {
 
 /// Where a box in a top corner lies (the left one, or the right with `right`): its margin
 /// from the picture's edges, as far as it fits.
-fn corner(pct: u32, (w, h): (u32, u32), (width, height): (u32, u32), right: bool) -> (u32, u32) {
+fn corner(pct: u32, (w, h): (u32, u32), (width, height): (u32, u32), (right, bottom): (bool, bool)) -> (u32, u32) {
     let margin = s(10, layout_scale(pct));
-    (super::menu::hud_x(right, w, width, margin), margin.min(height.saturating_sub(h)))
+    (super::menu::hud_x(right, w, width, margin), super::menu::hud_y(bottom, h, height, margin))
 }
 
 /// The panel of a presenter.
@@ -1349,7 +1381,7 @@ impl Panel {
             self.changed = true;
         }
         let Some(buffers) = &mut self.buffers else { return };
-        let right = super::menu::hud_right().load(Ordering::Relaxed);
+        let right = (super::menu::hud_right().load(Ordering::Relaxed), super::menu::hud_bottom().load(Ordering::Relaxed));
         if self.below.iter().any(|r| matches!(r, StatRow::Bar { .. })) {
             let at = corner(pct, (buffers.width, buffers.drawn), (width, height), right);
             let hover = cursor_shown()
@@ -1883,8 +1915,10 @@ mod tests {
         assert_eq!(told(27.5, Dlss(Some(0))), "FRAME GEN 0X: SHOWN 0.0 FPS");
         assert_eq!(told(27.5, Dlss(Some(1))), "FRAME GEN 1X: SHOWN 27.5 FPS");
         assert_eq!(told(27.5, Dlss(Some(2))), "FRAME GEN 2X: SHOWN 55.0 FPS");
-        assert_eq!(told(27.5, Fsr), "FSR 3 FRAME GEN: TARGET 2X");
-        rows_fit(&[generated(999.9, Dlss(Some(6))), generated(27.5, Dlss(None)), generated(27.5, Fsr)]);
+        assert_eq!(told(27.5, Fsr(Some("4.0.2".to_owned()))), "FSR 4.0.2 FRAME GEN: TARGET 2X");
+        assert_eq!(told(27.5, Fsr(None)), "FSR FRAME GEN: TARGET 2X");
+        assert_eq!(told(27.5, FsrOffHdr), "FSR FRAME GEN: OFF (HDR)");
+        rows_fit(&[generated(999.9, Dlss(Some(6))), generated(27.5, Dlss(None)), generated(27.5, Fsr(Some("3.1.6".to_owned()))), generated(27.5, FsrOffHdr)]);
     }
 
     /// The upscaling row names DLSS's mode and preset, and fits the box.
@@ -1894,6 +1928,12 @@ mod tests {
         assert_eq!(label_and_value(&upscaler(Some(("ultra performance", None)))), ("DLSS", "ULTRA PERFORMANCE"));
         assert_eq!(label_and_value(&upscaler(None)), ("DLSS", "OFF  THE TITLE UPSCALES"));
         rows_fit(&[upscaler(Some(("ultra performance", Some('M')))), upscaler(None)]);
+        use crate::streamline::Mode;
+        assert_eq!(label_and_value(&fsr_upscaler("4.1.2", Some(Mode::Quality), true)), ("FSR", "4.1.2  QUALITY"));
+        assert_eq!(label_and_value(&fsr_upscaler("4.1.2", Some(Mode::Dlaa), true)), ("FSR", "4.1.2  NATIVE"));
+        assert_eq!(label_and_value(&fsr_upscaler("3.1.6", None, true)), ("FSR", "3.1.6"));
+        assert_eq!(label_and_value(&fsr_upscaler("4.1.2", Some(Mode::Quality), false)), ("FSR", "4.1.2  IDLE"));
+        rows_fit(&[fsr_upscaler("4.1.2", Some(Mode::UltraPerformance), true)]);
     }
 
     /// Each row's name and number lie beside each other inside the box, with a space
@@ -2460,13 +2500,17 @@ mod tests {
     /// A box in the corner keeps its margin, and stays in a picture smaller than it.
     #[test]
     fn a_corner_box_stays_in_the_picture() {
-        assert_eq!(corner(100, (264, 400), (1920, 1080), false), (10, 10));
-        assert_eq!(corner(275, (726, 1100), (3840, 2160), false), (28, 28));
-        assert_eq!(corner(100, (264, 400), (268, 300), false), (4, 0));
+        assert_eq!(corner(100, (264, 400), (1920, 1080), (false, false)), (10, 10));
+        assert_eq!(corner(275, (726, 1100), (3840, 2160), (false, false)), (28, 28));
+        assert_eq!(corner(100, (264, 400), (268, 300), (false, false)), (4, 0));
         // The top right corner: the same margin from the right edge.
-        assert_eq!(corner(100, (264, 400), (1920, 1080), true), (1920 - 264 - 10, 10));
-        assert_eq!(corner(275, (726, 1100), (3840, 2160), true), (3840 - 726 - 28, 28));
-        assert_eq!(corner(100, (264, 400), (268, 300), true), (0, 0));
-        assert_eq!(corner(100, (264, 400), (200, 300), true), (0, 0));
+        assert_eq!(corner(100, (264, 400), (1920, 1080), (true, false)), (1920 - 264 - 10, 10));
+        assert_eq!(corner(275, (726, 1100), (3840, 2160), (true, false)), (3840 - 726 - 28, 28));
+        assert_eq!(corner(100, (264, 400), (268, 300), (true, false)), (0, 0));
+        assert_eq!(corner(100, (264, 400), (200, 300), (true, false)), (0, 0));
+        // The bottom corners: as far up from the bottom edge as the top ones are down.
+        assert_eq!(corner(100, (264, 400), (1920, 1080), (false, true)), (10, 1080 - 400 - 10));
+        assert_eq!(corner(100, (264, 400), (1920, 1080), (true, true)), (1920 - 264 - 10, 1080 - 400 - 10));
+        assert_eq!(corner(100, (264, 400), (268, 300), (true, true)), (0, 0));
     }
 }
