@@ -5,6 +5,7 @@
 #   .\scripts\play-nvidia.ps1 -Exe ... -Dlss off            the title's own upscaling, no DLSS
 #   .\scripts\play-nvidia.ps1 -Exe ... -Dlss balanced -FrameGen
 #   .\scripts\play-nvidia.ps1 -Exe ... -SeriesS             Series S profile (1280x720 inside, faster, softer)
+#   .\scripts\play-nvidia.ps1 -Exe ... -Build release       the fully optimised build (more than 10 min to build; for performance tests)
 #   .\scripts\play-nvidia.ps1 -Exe ... -Build diag          diagnostics build (slower; captures, timelines)
 #   .\scripts\play-nvidia.ps1 -Exe ... -FrameGen -ForceMfg   3x DLSS frame generation on an RTX 40 through MFG Unlocker (a mod)
 #   .\scripts\play-nvidia.ps1 -Exe ... -FgType fsr4 -FrameGen   AMD FSR 4 upscaling (quality) and FSR 4 frame generation (experimental)
@@ -25,7 +26,9 @@
 # Every DARNER_... switch is described in a comment where the code reads it.
 param(
     [Parameter(Mandatory)][string]$Exe,
-    [ValidateSet('diag', 'release')][string]$Build = 'release',
+    # fast (the default): the fast build in target\fast, roughly 3 minutes from an empty build, but not optimised
+    # as one unit; release: the fully optimised one, more than 10 minutes to build, for performance tests.
+    [ValidateSet('diag', 'fast', 'release')][string]$Build = 'fast',
     [switch]$SeriesS,
     # 1440: output and scene 2560x1440 (Series X, the image is patched); 1080to1440: scene 1920x1080 upscaled by
     # the title; 4k: the stock Series X output (3840x2160).
@@ -74,7 +77,10 @@ param(
     # cannot be written — Steam's launch options hand every argument over as it was typed, and
     # anything else starting this with -File does too, and no parameter can be given twice —
     # `NAME=VALUE`, several of them comma-separated in one `-More`; `NAME=` unsets a switch.
-    [object[]]$More = @()
+    [object[]]$More = @(),
+    # Overrides the saved preload worker count for this start. Zero uses each tool's default.
+    [ValidateRange(0, 2147483647)][int]$PrecompileJobs,
+    [string]$Language
 )
 $repo = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'preload-window.ps1')
@@ -89,8 +95,13 @@ $clearShaders = $env:DARNER_CLEAR_SHADERS -eq '1'
 # switches go over the settings below. An empty value unsets a switch.
 $homeDir = if ($env:DARNER_HOME) { $env:DARNER_HOME } else { Join-Path $env:LOCALAPPDATA 'darner' }
 $homeDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($homeDir)
+# The child starts from the repository folder. Keep the profile relative to this invocation.
+if ($env:DARNER_HOME) { $env:DARNER_HOME = $homeDir }
 $menuDir = if ($env:DARNER_HOME) { $homeDir } else { $repo }
 $menuFile = Join-Path $menuDir 'darner-settings.txt'
+$env:DARNER_MENU_FILE = $menuFile
+if ($Language -and $Language.Trim()) { $env:DARNER_MENU_LANGUAGE = $Language.Trim() }
+$darnerMessages = Get-DarnerMessages (Get-DarnerLanguage -SettingsFile $menuFile)
 $menu = [ordered]@{}
 if (-not $NoMenu -and (Test-Path -LiteralPath $menuFile)) {
     foreach ($line in Get-Content -LiteralPath $menuFile) {
@@ -211,8 +222,8 @@ if ($Dlss -ne 'off' -and $FgType -ne 'fsr4') {
             $settings.DARNER_FRAMEGEN_ROOM_RESERVE = '1'
         }
     } else {
-        Write-Host "No NVIDIA files in ${sl}: running without DLSS and frame generation. Get-NVIDIA-DLSS.cmd in the"
-        Write-Host "repository folder fetches them from NVIDIA once (about 70 MB); DARNER_STREAMLINE_DIR names another folder."
+        Write-Host ((Get-DarnerText 'launcher.sdk.nvidia_missing') -f $sl)
+        Write-Host (Get-DarnerText 'launcher.sdk.nvidia_fetch')
     }
 }
 # AMD's FidelityFX DLLs: where DARNER_FIDELITYFX_DIR says, else where Get-AMD-FSR.cmd puts them, else darner.exe's.
@@ -230,8 +241,8 @@ if ($FgType -eq 'fsr4') {
     $settings.DARNER_PC_FSR = '1'; $settings.DARNER_FIDELITYFX_DIR = $fx
     $settings.DARNER_DLSS_MODE = if ($Dlss -eq 'off') { 'quality' } else { $Dlss }
     if (-not (Test-Path (Join-Path $fx 'amd_fidelityfx_upscaler_dx12.dll'))) {
-        Write-Host "No AMD FSR files in ${fx}: Get-AMD-FSR.cmd in the repository's folder fetches them from AMD (about"
-        Write-Host '30 MB, once). Without them the title upscales on its own.'
+        Write-Host ((Get-DarnerText 'launcher.sdk.fsr_missing') -f $fx)
+        Write-Host (Get-DarnerText 'launcher.sdk.fsr_fetch')
     }
 }
 # AMD FSR 3 frame generation: made ready as DLSS Frame Generation is (on, or ready and off for the F1 menu).
@@ -243,8 +254,8 @@ if ($FgType -ne 'dlss' -and ($FrameGen -or ($FrameGenReady -and -not $NoFrameGen
     # console: it needs DLSS for the upscaling.
     $settings.DARNER_FSR_FRAMEGEN = if ($FgType -eq 'fsr4') { '4' } else { '1' }; $settings.DARNER_FIDELITYFX_DIR = $fx
     if (-not (Test-Path (Join-Path $fx 'amd_fidelityfx_framegeneration_dx12.dll'))) {
-        Write-Host "No AMD FSR 3 files in ${fx}: Get-AMD-FSR.cmd in the repository's folder fetches them from AMD (about"
-        Write-Host '30 MB, once). Needed only on cards without DLSS frame generation, or with FSR 3 chosen in F1.'
+        Write-Host ((Get-DarnerText 'launcher.sdk.fsr3_missing') -f $fx)
+        Write-Host (Get-DarnerText 'launcher.sdk.fsr3_fetch')
     }
     if ($FgType -in 'fsr', 'fsr4') { $settings.Remove('DARNER_FRAMEGEN') }
     if (-not $settings.DARNER_FRAMEGEN_X) { $settings.DARNER_FRAMEGEN_X = if ($FrameGen) { [string]$timesWanted } else { '0' } }
@@ -260,6 +271,7 @@ elseif ($fpsWanted -ge 1000) {
     $settings.DARNER_FRAME_INTERVAL_MS = '0'; $settings.DARNER_TITLE_FPS = '59'
 }
 else { $settings.DARNER_FRAME_INTERVAL_MS = ([math]::Round(1000 / $fpsWanted, 3)).ToString([Globalization.CultureInfo]::InvariantCulture) }
+if ($env:DARNER_PRELOAD_JOBS) { $settings.DARNER_PRELOAD_JOBS = $env:DARNER_PRELOAD_JOBS }
 $asked = @{}   # switches the F1 menu or -More set: play mode's defaults never replace them
 foreach ($k in $menu.Keys) {
     if ($k -like 'DARNER_MENU_*') { continue }
@@ -290,7 +302,7 @@ foreach ($item in $More) {
         if ($pair -match '^\s*(DARNER_[A-Z0-9_]+)\s*=(.*)$') {
             $moreSettings[$Matches[1]] = $Matches[2].Trim()
         } elseif ("$pair") {
-            Write-Host "Ignoring -More `"$pair`": not NAME=VALUE."
+            Write-Host ((Get-DarnerText 'launcher.args.invalid_more') -f $pair)
         }
     }
 }
@@ -299,6 +311,10 @@ foreach ($k in $moreSettings.Keys) {
     if ($k -eq 'DARNER_TEXTURE_ROOM_PERCENT') { $settings.Remove('DARNER_FRAMEGEN_ROOM_RESERVE') }
     if ($moreSettings[$k]) { $settings[$k] = $moreSettings[$k] } else { $settings.Remove($k) }
 }
+if ($env:DARNER_MENU_LANGUAGE) { $settings.DARNER_MENU_LANGUAGE = $env:DARNER_MENU_LANGUAGE }
+if ($PSBoundParameters.ContainsKey('PrecompileJobs')) { $settings.DARNER_PRELOAD_JOBS = [string]$PrecompileJobs }
+# Use the same choice in the preload child, which would otherwise read its own settings file.
+if (-not $settings.DARNER_PRELOAD_JOBS) { $settings.DARNER_PRELOAD_JOBS = '0' }
 # A held mouse that is not put back in the middle stops at the window's edge, and with it the turning.
 if ($settings.DARNER_MOUSE_CAPTURE -eq '1' -and -not $settings.Contains('DARNER_MOUSE_WARP')) { $settings.DARNER_MOUSE_WARP = '1' }
 # Mouse and keyboard (F1, MOUSE AND KEYBOARD), as darner.exe play does it (play.rs): the keys and
@@ -317,7 +333,7 @@ if ($settings.DARNER_MNK -eq '1' -and -not $settings.DARNER_MNK_BINDINGS) {
     }
     if (Test-Path -LiteralPath $bindings) {
         $settings.DARNER_MNK_BINDINGS = $bindings
-        Write-Host "mouse/keyboard on: keys and sensitivity in $bindings"
+        Write-Host ((Get-DarnerText 'launcher.input.bindings') -f $bindings)
     }
 }
 $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
@@ -326,6 +342,20 @@ $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
 $settings.DARNER_MENU_CONSOLE = $console
 $settings.DARNER_MENU_RES = $Res
 $settings.DARNER_MENU_DLSS = if ($hasSavedDlss -or $settings.DARNER_DLSS -eq '1') { $Dlss } else { 'off' }
+# F1's Series S PICTURE SIZE, as darner.exe play does it (play.rs `s_output_switches`): a larger output only
+# with DLSS on, and the saved choice handed back to F1. Left out here, it never reached the game and F1
+# showed 1920x1080 again after a restart (#22). A switch the settings file or -More names wins.
+$sOut = $menu['DARNER_MENU_S_OUT']
+if ($SeriesS -and $sOut -in '1440', '4k') {
+    if ($settings.DARNER_DLSS -eq '1') {
+        if (-not $asked.Contains('DARNER_NATIVE_1440P')) { $settings.DARNER_NATIVE_1440P = '1' }
+        if ($sOut -eq '4k' -and -not $asked.Contains('DARNER_NATIVE_SIZE')) { $settings.DARNER_NATIVE_SIZE = '3840x2160' }
+        $settings.DARNER_MENU_S_OUT = $sOut
+    } else {
+        Write-Host "PICTURE SIZE $sOut needs DLSS on: the game's 1920x1080 this start"
+        $settings.DARNER_MENU_S_OUT = ''
+    }
+}
 if ($ForceMfg -and $settings.DARNER_DLSS -eq '1') {
     $mfgDir = Join-Path $env:LOCALAPPDATA 'darner\mfg-unlocker'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'get-mfg-unlocker.ps1') -To $mfgDir
@@ -333,7 +363,7 @@ if ($ForceMfg -and $settings.DARNER_DLSS -eq '1') {
     if (Test-Path -LiteralPath $mfgDll) {
         $settings.DARNER_MFG_UNLOCKER = '1'; $settings.DARNER_MFG_UNLOCKER_DLL = $mfgDll; $settings.DARNER_FORCE_MFG_RTX40 = '1'
     } else {
-        Write-Warning 'MFG Unlocker did not arrive: frame generation stays at what the card gives (2x on RTX 40).'
+        Write-Warning (Get-DarnerText 'launcher.sdk.mfg_missing')
     }
 }
 $settings.DARNER_MENU_FRAMEGEN = if ($settings.DARNER_FRAMEGEN -eq '1' -or $settings.DARNER_FSR_FRAMEGEN -in '1', '4') { [string]$settings.DARNER_FRAMEGEN_X } else { '0' }
@@ -349,16 +379,24 @@ $settings.DARNER_MENU_ARGS = "-Exe `$env:DARNER_MENU_EXE -Build $Build$(if ($Fra
 $darner = Join-Path $repo "target\$Build\darner.exe"
 if (-not (Test-Path $darner)) {
     # Not built yet: built here, once.
-    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { Write-Host "No $darner, and no cargo to build it with: install Rust (README), then start this again."; exit 1 }
-    Write-Host 'Building the layer (a few minutes the first time) ...'
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { Write-Host ((Get-DarnerText 'launcher.build.rust_missing') -f $darner); exit 1 }
+    Write-Host (Get-DarnerText 'launcher.build.building')
     Push-Location $repo
     try {
         if ($Build -eq 'diag') { cargo build --locked --profile diag -p darner --features diagnostics }
+        elseif ($Build -eq 'fast') { cargo build --locked --profile fast -p darner }
         else { cargo build --release --locked -p darner }
     } finally { Pop-Location }
-    if (-not (Test-Path $darner)) { Write-Host "The build did not make $darner."; exit 1 }
+    if (-not (Test-Path $darner)) { Write-Host ((Get-DarnerText 'launcher.build.output_missing') -f $darner); exit 1 }
 }
-if (-not (Test-Path -LiteralPath $Exe)) { Write-Host "No $Exe."; exit 1 }
+if ($Build -eq 'fast') {
+    # Said at every start, so a frame rate or a report from this build is not taken for a release build's.
+    Write-Host ('This is not a release build: This is a fast build (target/fast), which makes' + "`n" +
+        'compiling much faster, at the cost of a slight performance penalty. If you are' + "`n" +
+        'testing performance, or creating a release build, generate a fully optimized' + "`n" +
+        'build using the -Build release parameter (At least 10-15 mins)') -ForegroundColor Yellow
+}
+if (-not (Test-Path -LiteralPath $Exe)) { Write-Host ((Get-DarnerText 'launcher.file_missing') -f $Exe); exit 1 }
 # Absolute before the folder changes below: the title is started from the repository's folder, where a
 # relative path would not be found (the check above looks from the folder the launcher was started in).
 $Exe = (Resolve-Path -LiteralPath $Exe).ProviderPath
@@ -366,7 +404,7 @@ $Exe = (Resolve-Path -LiteralPath $Exe).ProviderPath
 # shaders)
 if (Test-Path -LiteralPath $Exe -PathType Container) {
     $inside = Join-Path $Exe 'game_scarlett_master.exe'
-    if (-not (Test-Path -LiteralPath $inside -PathType Leaf)) { Write-Host "No game_scarlett_master.exe in $Exe."; exit 1 }
+    if (-not (Test-Path -LiteralPath $inside -PathType Leaf)) { Write-Host ((Get-DarnerText 'launcher.game_exe_missing') -f $Exe); exit 1 }
     $Exe = $inside
 }
 # Every translated shader is SM 6.6. Windows 10's own Direct3D 12 stops at 6.5, and with no D3D12\D3D12Core.dll
@@ -375,10 +413,11 @@ if (Test-Path -LiteralPath $Exe -PathType Container) {
 if (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $darner) 'D3D12\D3D12Core.dll'))) {
     $model = "$(& $darner shader-model 2>$null | Select-Object -Last 1)".Trim()
     if ($model -notmatch '^\d+\.\d+$' -or [version]$model -lt [version]'6.6') {
-        Write-Host "Direct3D 12 here runs shader model $(if ($model -match '^\d+\.\d+$') { $model } else { 'none (no device)' }); the game's translated shaders need 6.6."
+        $displayModel = if ($model -match '^\d+\.\d+$') { $model } else { Get-DarnerText 'launcher.sdk.no_device' }
+        Write-Host ((Get-DarnerText 'launcher.sdk.shader_model_too_low') -f $displayModel)
         & $darner get-d3d12
         if ($LASTEXITCODE -ne 0 -and $model -match '^\d+\.\d+$') {
-            Write-Host "Microsoft's Direct3D 12 runtime did not arrive: every shader would be refused. ``$darner get-d3d12`` tries again."
+            Write-Host ((Get-DarnerText 'launcher.sdk.d3d12_fetch_failed') -f $darner)
             exit 1
         }
     }
@@ -401,7 +440,7 @@ if ($env:NVIDIA_ADA_MFG -eq '1') {
     $hostDir = Join-Path $repo "target\$Build\ada-mfg"
     foreach ($file in 'dxgi.dll', 'renodx-mfgunlock.addon64') {
         if (-not (Test-Path -LiteralPath (Join-Path $hostDir $file) -PathType Leaf)) {
-            throw "The optional Ada MFG host is missing $file in $hostDir"
+            throw ((Get-DarnerText 'launcher.sdk.ada_host_file_missing') -f $file, $hostDir)
         }
     }
     $hostExe = Join-Path $hostDir 'darner.exe'
@@ -432,19 +471,20 @@ try {
     }
     if ($WarmUsed) {
         $warmArgs = @('warm', '--used')
-        if ($settings.DARNER_PRELOAD_JOBS -match '^[1-9][0-9]*$') {
-            $warmArgs += @('--jobs', $settings.DARNER_PRELOAD_JOBS)
+        $workers = [uint64]0
+        if ([uint64]::TryParse($settings.DARNER_PRELOAD_JOBS, [ref]$workers) -and $workers -gt 0) {
+            $warmArgs += @('--jobs', [string]$workers)
         }
         & $darner @warmArgs 2>&1 | ForEach-Object { $line = "$_"; $writer.WriteLine($line); $line }
         exit $LASTEXITCODE
     }
     if ($preload) {
         # With this start's switches (the translations depend on them); its lines go to the log too.
-        Write-Host 'Preloading shaders before the game starts. This takes a while (see the lines below).'
+        Write-Host (Get-DarnerText 'launcher.preload.begin')
         $began = Get-Date
         if (-not $NoPreloadWindow) {
             $preloadWindow = Start-PreloadWindow -Splash (Get-SplashImage $Exe $Splash $homeDir) -Icon (Get-SplashIcon $Exe) `
-                -StateFile (Join-Path $homeDir 'preload-last.txt')
+                -StateFile (Join-Path $homeDir 'preload-last.txt') -Messages $darnerMessages
         }
         # (Split-Path -LiteralPath with -Parent: no such parameter set in Windows PowerShell 5.1.)
         & $darner preload ([IO.Path]::GetDirectoryName($Exe)) 2>&1 | ForEach-Object {
@@ -454,8 +494,12 @@ try {
         $minutes = ((Get-Date) - $began).TotalMinutes
         $how = if ($preloadWindow -and $preloadWindow.Skipped) { 'skipped (what it did is kept)' } elseif ($code -eq 0) { 'done' } else { "ended with code $code" }
         $said = 'Preload {0} after {1:N1} min. Starting the game.' -f $how, $minutes
-        $writer.WriteLine("# $said"); Write-Host $said
-        Complete-PreloadWindow $preloadWindow ('Preload {0} after {1:N1} min.' -f $how, $minutes) ($code -eq 0)
+        $writer.WriteLine("# $said")
+        $displayHow = if ($preloadWindow -and $preloadWindow.Skipped) { Get-DarnerText 'launcher.preload.result_skipped' }
+            elseif ($code -eq 0) { Get-DarnerText 'launcher.preload.result_done' }
+            else { (Get-DarnerText 'launcher.preload.result_failed') -f $code }
+        Write-Host ((Get-DarnerText 'launcher.preload.summary_with_start') -f $displayHow, $minutes)
+        Complete-PreloadWindow $preloadWindow ((Get-DarnerText 'launcher.preload.summary') -f $displayHow, $minutes) ($code -eq 0)
     }
     # DLSS Enabler (winmm.dll beside darner.exe) stays off in a process with a console window or console output,
     # so the layer runs without a window and its output comes through a pipe.

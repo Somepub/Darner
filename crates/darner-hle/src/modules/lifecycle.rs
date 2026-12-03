@@ -714,6 +714,76 @@ fn fit_into(area: &RECT, width: i32, height: i32) -> (i32, i32) {
     )
 }
 
+/// Fits the picture after reserving room for the window frame. The work
+/// area and `DARNER_WINDOW_MAX` both bound the outer window.
+fn fit_with_frame(
+    area: &RECT,
+    width: i32,
+    height: i32,
+    frame: (i32, i32),
+    limit: Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    let (max_width, max_height) = limit.unwrap_or((i32::MAX, i32::MAX));
+    let client = RECT {
+        right: (area.right - area.left).min(max_width) - frame.0,
+        bottom: (area.bottom - area.top).min(max_height) - frame.1,
+        ..Default::default()
+    };
+    if client.right <= 0 || client.bottom <= 0 {
+        return None;
+    }
+    let (w, h) = fit_into(&client, width, height);
+    Some((w.max(1) + frame.0, h.max(1) + frame.1))
+}
+
+/// The title requests picture dimensions, which `CreateWindowEx` gives to
+/// the whole window. Measure the real frame on its monitor before fitting
+/// the client area, so the swap chain's aspect survives the caption (#3366).
+fn fit_client_area(hwnd: HWND, width: i32, height: i32, limit: Option<(i32, i32)>) {
+    if width < 320 || height < 200 {
+        return;
+    }
+    use windows_sys::Win32::Graphics::Gdi as gdi;
+    let mut outer = RECT::default();
+    let mut client = RECT::default();
+    // SAFETY: the caller owns the newly created window and the out-parameters are local.
+    unsafe {
+        if wm::IsZoomed(hwnd) != 0 || wm::IsIconic(hwnd) != 0
+            || wm::GetWindowRect(hwnd, &mut outer) == 0
+            || wm::GetClientRect(hwnd, &mut client) == 0
+        {
+            return;
+        }
+        let outer_size = (outer.right - outer.left, outer.bottom - outer.top);
+        let frame = (
+            outer_size.0 - (client.right - client.left),
+            outer_size.1 - (client.bottom - client.top),
+        );
+        if frame == (0, 0) || frame.0 < 0 || frame.1 < 0 {
+            return;
+        }
+        let monitor = gdi::MonitorFromWindow(hwnd, gdi::MONITOR_DEFAULTTONEAREST);
+        let mut info = gdi::MONITORINFO {
+            cbSize: std::mem::size_of::<gdi::MONITORINFO>() as u32,
+            rcMonitor: RECT::default(),
+            rcWork: RECT::default(),
+            dwFlags: 0,
+        };
+        if monitor.is_null() || gdi::GetMonitorInfoW(monitor, &mut info) == 0 {
+            return;
+        }
+        let work = info.rcWork;
+        let Some((w, h)) = fit_with_frame(&work, width, height, frame, limit) else { return };
+        if (w, h) != outer_size {
+            let x = outer.left.clamp(work.left, work.right - w);
+            let y = outer.top.clamp(work.top, work.bottom - h);
+            wm::SetWindowPos(
+                hwnd, std::ptr::null_mut(), x, y, w, h, wm::SWP_NOZORDER | wm::SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
 /// Puts our procedure in front of the title's.
 fn hook(hwnd: HWND, orig_w: i32, orig_h: i32) {
     if hwnd.is_null() {
@@ -722,10 +792,14 @@ fn hook(hwnd: HWND, orig_w: i32, orig_h: i32) {
     // SAFETY: a window this thread just created. The title's procedure is
     // stored before ours can run.
     unsafe {
+        let on_screen_top_level = wm::GetParent(hwnd).is_null() && !offscreen();
+        if on_screen_top_level {
+            fit_client_area(hwnd, orig_w, orig_h, window_limit());
+        }
         let title = wm::GetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC);
         wm::SetPropW(hwnd, TITLE_PROC, title as *mut c_void);
         wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, window_proc as *const () as isize);
-        if wm::GetParent(hwnd).is_null() && !offscreen() {
+        if on_screen_top_level {
             fullscreen(hwnd, orig_w, orig_h);
             english_input();
             super::icon::start(hwnd);
@@ -1200,6 +1274,8 @@ fn end() {
     // Compiled host pipelines kept for the next run.
     #[cfg(windows)]
     darner_gpu::pipeline::save_pipeline_cache();
+    // The lines still queued for the log file would go with the process.
+    darner_core::logging::flush(std::time::Duration::from_secs(2));
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }
@@ -1655,6 +1731,37 @@ mod tests {
             bottom: 1440,
         };
         assert_eq!(fit_with_limit(&area, 1600, 1200, Some((1920, 1080))), (1440, 1080));
+    }
+
+    #[test]
+    fn the_frame_fits_outside_the_picture() {
+        let work = RECT { right: 2560, bottom: 1400, ..Default::default() };
+        let shorter = RECT { right: 1920, bottom: 1038, ..Default::default() };
+        let frame = (16, 39);
+        assert_eq!(fit_with_frame(&work, 1920, 1080, frame, None), Some((1936, 1119)));
+        assert_eq!(fit_with_frame(&shorter, 1920, 1080, frame, None), Some((1792, 1038)));
+        assert_eq!(fit_with_frame(&work, 1920, 1080, frame, Some((1920, 1038))), Some((1792, 1038)));
+        assert_eq!(fit_with_frame(&work, 1920, 1080, frame, Some((16, 39))), None);
+    }
+
+    #[test]
+    fn a_bordered_window_gets_a_widescreen_client_area() {
+        let null = std::ptr::null_mut();
+        let mut client = RECT::default();
+        // SAFETY: an invisible window owned by this thread, using a system class.
+        let got_client = unsafe {
+            let hwnd = wm::CreateWindowExW(
+                0, w!("STATIC"), w!("test"), wm::WS_OVERLAPPEDWINDOW,
+                0, 0, 640, 360, null, null, null, std::ptr::null(),
+            );
+            assert!(!hwnd.is_null());
+            fit_client_area(hwnd, 640, 360, None);
+            let success = wm::GetClientRect(hwnd, &mut client);
+            wm::DestroyWindow(hwnd);
+            success
+        };
+        assert_ne!(got_client, 0);
+        assert_eq!((client.right - client.left, client.bottom - client.top), (640, 360));
     }
 
     #[test]

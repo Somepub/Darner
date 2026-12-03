@@ -434,10 +434,13 @@ pub fn init(asked: &Asked) -> Available {
                     folder = %asked.dir.display(),
                     "Streamline: {why}; DLSS and frame generation stay off, the title's own upscaling and our present run"
                 );
+                // Files there that did not start (a failed signature check, slInit refused) are
+                // not "not found": players looked and found them.
+                let there = asked.dir.join(INTERPOSER).is_file();
                 InitOutcome {
                     available: Available::default(),
-                    no_dlss: asked.dlss.then_some(NoDlss::FilesMissing),
-                    no_dlss_fg: asked.framegen.then_some(NoDlssFg::FilesMissing),
+                    no_dlss: asked.dlss.then_some(if there { NoDlss::Other(-1) } else { NoDlss::FilesMissing }),
+                    no_dlss_fg: asked.framegen.then_some(if there { NoDlssFg::Other(-1) } else { NoDlssFg::FilesMissing }),
                 }
             }
         }
@@ -634,6 +637,7 @@ fn notice_of(f: &Facts, dlss_live: bool, fsr_live: bool) -> Vec<String> {
             // A card that has it can still be refused for an OS or driver reason not named.
             NoDlssFg::Card if dlss_framegen_card(&f.adapter) => lines.push("DLSS FRAME GEN: UNAVAILABLE (CHECK HAGS AND LOG)".into()),
             NoDlssFg::Card => lines.push("DLSS FRAME GEN: NOT ON THIS CARD (RTX 40 AND UP)".into()),
+            NoDlssFg::Other(-1) => lines.push("DLSS FRAME GEN: NVIDIA FILES DID NOT START (SEE THE LOG)".into()),
             NoDlssFg::Other(_) => lines.push("DLSS FRAME GEN: NOT AVAILABLE (SEE THE LOG)".into()),
         }
     }
@@ -1029,6 +1033,30 @@ pub fn highest_shader_model() -> Option<(u32, u32)> {
 /// [`highest_shader_model`] does, and for the same reason in a process of its own
 /// (`darner hardware-rt`). `None`: no device.
 pub fn card_hardware_rt() -> Option<bool> {
+    Some(crate::hwrt::supported(&game_device()?))
+}
+
+/// Whether the game's card offers GPU upload heaps (memory of its own the CPU maps: Resizable
+/// BAR, and a Windows and driver that have them), asked of a device of our own; `None`: no
+/// device.
+pub fn card_upload_heaps() -> Option<bool> {
+    let device = game_device()?;
+    let mut options = windows::Win32::Graphics::Direct3D12::D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+    // SAFETY: writes `options` of the given size.
+    let ok = unsafe {
+        device
+            .CheckFeatureSupport(
+                windows::Win32::Graphics::Direct3D12::D3D12_FEATURE_D3D12_OPTIONS16,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )
+            .is_ok()
+    };
+    Some(ok && options.GPUUploadHeapSupported.as_bool())
+}
+
+/// A device on the game's card (else the first adapter), for the questions above.
+fn game_device() -> Option<ID3D12Device> {
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
     let (adapter, _) = game_adapter()?;
     // SAFETY: a plain D3D12 call with an owned result.
@@ -1041,7 +1069,7 @@ pub fn card_hardware_rt() -> Option<bool> {
         }
         device?
     };
-    Some(crate::hwrt::supported(&device))
+    Some(device)
 }
 
 /// The PC's RAM in bytes and its page files as Windows keeps them (`PagingFiles`
@@ -1249,6 +1277,19 @@ pub(crate) fn upscaled_lately() -> Option<(&'static str, [u32; 2], [u32; 2], Opt
         let letter = (preset > 0 && preset <= 26).then(|| char::from(b'A' + (preset - 1) as u8));
         (plan::sl_mode_name(mode), render, output, letter)
     })
+}
+
+/// The render width over the output width of the last DLSS upscaling, as bits
+/// (0: none yet).
+static RENDER_RATIO: AtomicU32 = AtomicU32::new(0);
+
+/// The scene's width over the display's width while DLSS is on: that of the
+/// last upscaling, else the asked mode's scale; `None` without DLSS
+/// (`crate::mip_bias`, read at each sampler made: two atomic loads).
+pub(crate) fn render_ratio() -> Option<f32> {
+    let plan = PLAN.get().filter(|p| p.dlss)?;
+    let last = f32::from_bits(RENDER_RATIO.load(Relaxed));
+    Some(if last > 0.0 { last } else { plan.asked.mode.scale() })
 }
 
 pub fn upscaling() -> bool {
@@ -2402,6 +2443,9 @@ fn record_mode(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pr
     let changed = calls.last != Some((mode, camera.render, output));
     calls.last = Some((mode, camera.render, output));
     *LAST_UPSCALE.lock().unwrap_or_else(|e| e.into_inner()) = Some((mode, camera.render, output, plan.asked.preset, std::time::Instant::now()));
+    if output[0] > 0 {
+        RENDER_RATIO.store((camera.render[0] as f32 / output[0] as f32).to_bits(), Relaxed);
+    }
     let token = frame_token(sl, id as u32).ok_or("no frame token")?;
     // `DARNER_DLSS_PLANES_ORDER=1` (read once, off by default; from
     // stasadance's PR #3743 on the old GitHub repo, a48d4df058 + 29cdc4af46): the nearer

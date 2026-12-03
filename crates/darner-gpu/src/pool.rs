@@ -1078,7 +1078,36 @@ pub(crate) fn park_card_target() -> u64 {
     // copies of title buffers and frame generation came to 2.3 GB at 1440p), so a share of
     // the budget left a 12 GB card too little and a 16 GB card more than it needed.
     let less = if PARK_LESS_SETTLED.load(Ordering::Relaxed) { 0 } else { PARK_LESS.load(Ordering::Relaxed) };
-    park_target_less_kept(park_target_with(CARD_BUDGET.load(Ordering::Relaxed), limit, given, percent), less)
+    let budget = CARD_BUDGET.load(Ordering::Relaxed);
+    let target = park_target_with(budget, limit, given, percent);
+    if given.is_some() {
+        return park_target_less_kept(target, less);
+    }
+    let budget = limit.map_or(budget, |mb| if budget == 0 { mb << 20 } else { budget.min(mb << 20) });
+    park_target_less_on(budget, target, less)
+}
+
+/// Cards of this budget and more ([`park_target_less_on`]): 16 GB ones (about 14.6 to 15.2
+/// GB), not 12 GB ones (about 11.2 GB), where `DARNER_TEX_PARK_LESS_MB` was measured.
+const PARK_LESS_BIG: u64 = 13 << 30;
+
+/// What frame generation takes of the card for itself, at most (1.5 to 2 GB).
+const FRAMEGEN_ROOM: u64 = 2 << 30;
+
+/// The park's `target` (a share of `budget`) less `less`, the room for what comes onto the
+/// card after the world loads ([`park_card_target`]). The share leaves room for frame
+/// generation, and `less` was measured on 12 GB cards; on bigger ones the two counted the
+/// same room twice: an RTX 5070 Ti with a 15.2 GB budget stopped placing textures at 9.9 GB,
+/// parked 44,166 of them with 6.2 GB in the PC's memory, and drew white trees (ShaB4NG,
+/// 2026-12-03; the same on an RTX 4080 SUPER, 13.5 GB shared). From [`PARK_LESS_BIG`] up,
+/// the target is at least the budget less `less` and frame generation's room, never more
+/// than the share.
+pub(crate) fn park_target_less_on(budget: u64, target: u64, less: u64) -> u64 {
+    let lower = park_target_less_kept(target, less);
+    if less == 0 || budget < PARK_LESS_BIG {
+        return lower;
+    }
+    lower.max(budget.saturating_sub(less + FRAMEGEN_ROOM)).min(target.max(lower))
 }
 
 /// `DARNER_TEX_PARK_LESS_SETTLE=1` (off, under test): the room `DARNER_TEX_PARK_LESS_MB` takes
@@ -2920,6 +2949,15 @@ mod tests {
         assert_eq!(park_target_of(0, Some(8192), None), (8192 * 9 / 10) * MB);
         assert_eq!(park_target_of(14_600 * MB, Some(8192), Some(12_000)), 12_000 * MB);
         assert_eq!(park_target_of(500 * MB, None, None), 1024 * MB);
+        // The room for what comes after the world loads: as measured on 12 GB cards, and on
+        // 16 GB ones no longer counted twice with the share.
+        let (less, gb12, gb16, gb24) = (2300 * MB, 11_200 * MB, 15_227 * MB, 23_500 * MB);
+        let share = |b: u64| b / 100 * 80;
+        assert_eq!(park_target_less_on(gb12, share(gb12), less), share(gb12) - less);
+        assert_eq!(park_target_less_on(gb16, share(gb16), less), gb16 - less - 2048 * MB);
+        assert!(park_target_less_on(gb16, share(gb16), less) > share(gb16) - less);
+        assert_eq!(park_target_less_on(gb24, share(gb24), less), share(gb24));
+        assert_eq!(park_target_less_on(gb16, share(gb16), 0), share(gb16));
         // Frame generation loaded: the play settings' 80 % leaves it its room.
         assert_eq!(park_target_with(10_800 * MB, None, None, 80), 10_800 * MB / 100 * 80);
         assert_eq!(park_target_with(10_800 * MB, None, None, 100), 10_800 * MB / 100 * 90);

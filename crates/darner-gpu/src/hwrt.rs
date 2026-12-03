@@ -117,6 +117,34 @@ pub(crate) fn active() -> bool {
     requested() && manager().is_some()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Off,
+    Software,
+    Hardware,
+}
+
+impl Mode {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Software => "SOFTWARE",
+            Self::Hardware => "HARDWARE",
+        }
+    }
+}
+
+/// The running mode for the F1 and F3 overlays, once the host device exists.
+pub(crate) fn active_mode() -> Mode {
+    if active() {
+        Mode::Hardware
+    } else if std::env::var_os("DARNER_BVH_BUILDER").is_some_and(|v| v == "1") {
+        Mode::Software
+    } else {
+        Mode::Off
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Xbox GDK / D3D12 DXR ABI structs (verified against XboxBvhBuilder.dll)
 // ---------------------------------------------------------------------------
@@ -4252,6 +4280,12 @@ impl HwRtManager {
             list.keep(&pool.postbuild);
             pool.postbuild.clone()
         };
+        // The title can copy a size answer later in this command list. The
+        // write promotes the shadow to COPY_DEST, so it must go back to COMMON
+        // before another access can promote it for reading (GTAHub #4).
+        let copy_dest_to_common = |buffer: &ID3D12Resource| {
+            crate::host::transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)
+        };
         for &(dest_va, info_type) in descs {
             if dest_va == 0 {
                 continue;
@@ -4272,7 +4306,10 @@ impl HwRtManager {
                     });
                     // SAFETY: open list; the shadow buffer is written by
                     // copies here as below (common state, promoted).
-                    unsafe { list4.WriteBufferImmediate(2, words.as_ptr(), None) };
+                    unsafe {
+                        list4.WriteBufferImmediate(2, words.as_ptr(), None);
+                        list4.ResourceBarrier(&[copy_dest_to_common(&sh.buffer)]);
+                    }
                     #[cfg(feature = "diagnostics")]
                     crate::dxr::note_answer("hardware", if info_type == 0 { "compacted" } else { "current" }, None, [size, 0, 0]);
                     continue;
@@ -4319,7 +4356,7 @@ impl HwRtManager {
                 list4.EmitRaytracingAccelerationStructurePostbuildInfo(&pb_desc, &[as_gpu_va]);
                 list4.ResourceBarrier(&[to_src]);
                 list4.CopyBufferRegion(&sh.buffer, sh.offset(dest_va), &pb_buf, 0, bytes);
-                list4.ResourceBarrier(&[to_uav]);
+                list4.ResourceBarrier(&[to_uav, copy_dest_to_common(&sh.buffer)]);
             }
         }
     }

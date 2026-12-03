@@ -29,8 +29,14 @@ pub(crate) enum Outcome {
     Quit,
 }
 
+use darner_core::i18n::{format as tr_format, text as tr};
+
 /// The steps of a preload, as the window names them.
-const STEPS: [&str; 3] = ["Translating shaders", "Building pipelines", "Storing them for loading"];
+const STEPS: [&str; 3] = [
+    "preload.step.translate",
+    "preload.step.build",
+    "preload.step.store",
+];
 
 #[derive(Clone)]
 struct Progress {
@@ -115,20 +121,27 @@ fn time_left(p: &Progress, now: Instant) -> Option<String> {
         return None;
     }
     let left = secs * (p.total - p.done) as f64 / p.done as f64;
-    Some(if left < 90.0 { "about a minute left".to_owned() } else { format!("about {:.0} min left", left / 60.0) })
+    Some(if left < 90.0 {
+        tr("preload.progress.minute_left").to_owned()
+    } else {
+        tr_format("preload.progress.minutes_left", &[&format!("{:.0}", left / 60.0)])
+    })
 }
 
 /// The lines of the window for `p`: the step, and the count under the bar.
 fn lines(p: &Progress, now: Instant) -> (String, String) {
     if p.step == 0 {
-        return ("Getting started".to_owned(), "Reading what is already made".to_owned());
+        return (tr("preload.progress.starting").to_owned(), tr("preload.progress.reading_cache").to_owned());
     }
-    let step = format!("Step {} of {}: {}", p.step, STEPS.len(), STEPS[p.step - 1]);
+    let step = tr_format("preload.progress.step", &[&p.step, &STEPS.len(), &tr(STEPS[p.step - 1])]);
     if p.total == 0 {
-        return (step, "Counting".to_owned());
+        return (step, tr("preload.progress.counting").to_owned());
     }
-    let what = if p.step == 1 { "files" } else { "pipelines" };
-    let mut count = format!("{} of {} {what}  ({} %)", grouped(p.done), grouped(p.total), p.done * 100 / p.total);
+    let what = if p.step == 1 { "preload.progress.files" } else { "preload.progress.pipelines" };
+    let mut count = tr_format(
+        "preload.progress.count",
+        &[&grouped(p.done), &grouped(p.total), &tr(what), &(p.done * 100 / p.total)],
+    );
     if let Some(left) = time_left(p, now) {
         count.push_str("  ");
         count.push_str(&left);
@@ -272,7 +285,7 @@ mod window {
     /// `dc` is a device context to draw into.
     unsafe fn text(dc: HDC, what: &str, at: [i32; 4], size: i32, weight: i32, colour: u32, format: u32) {
         unsafe {
-            let face = wide("Segoe UI");
+            let face = wide(if darner_core::i18n::chinese() { "Microsoft YaHei UI" } else { "Segoe UI" });
             let font = CreateFontW(-scaled(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
             let old = SelectObject(dc, font);
             SetTextColor(dc, colour);
@@ -296,7 +309,7 @@ mod window {
             fill(dc, &RECT { left: 0, top: 0, right: client.right, bottom: scaled(3) }, GREEN);
             SetBkMode(dc, 1);
             let right = SIZE.0 - MARGIN;
-            text(dc, "Preparing shaders", [MARGIN, 20, right, 52], 24, 600, WHITE, DT_LEFT);
+            text(dc, super::tr("preload.title"), [MARGIN, 20, right, 52], 24, 600, WHITE, DT_LEFT);
             text(dc, &step, [MARGIN, 58, right, 80], 15, 400, SOFT, DT_LEFT);
             let bar = rect([MARGIN, 92, right, 104]);
             fill(dc, &bar, TRACK);
@@ -305,11 +318,11 @@ mod window {
                 fill(dc, &RECT { right: bar.left + width as i32, ..bar }, GREEN);
             }
             text(dc, &count, [MARGIN, 114, right, 136], 15, 400, WHITE, DT_LEFT);
-            text(dc, "Built once, so the game does not stop to make them while you play.", [MARGIN, 150, right, 170], 13, 400, DIM, DT_LEFT);
-            text(dc, "Play now keeps what is built; the rest is made as the game needs it.", [MARGIN, 170, right, 190], 13, 400, DIM, DT_LEFT);
+            text(dc, super::tr("preload.description"), [MARGIN, 150, right, 170], 13, 400, DIM, DT_LEFT);
+            text(dc, super::tr("preload.play_now_description"), [MARGIN, 170, right, 190], 13, 400, DIM, DT_LEFT);
             let play = rect(PLAY);
             fill(dc, &play, if hover == 1 { GREEN_HOT } else { GREEN });
-            text(dc, "Play now", PLAY, 15, 600, INK, DT_CENTER | DT_VCENTER);
+            text(dc, super::tr("preload.play_now"), PLAY, 15, 600, INK, DT_CENTER | DT_VCENTER);
             let quit = rect(QUIT);
             if hover == 2 {
                 fill(dc, &quit, TRACK);
@@ -317,7 +330,7 @@ mod window {
             let edge = CreateSolidBrush(EDGE);
             FrameRect(dc, &quit, edge);
             DeleteObject(edge);
-            text(dc, "Quit", QUIT, 15, 400, SOFT, DT_CENTER | DT_VCENTER);
+            text(dc, super::tr("preload.quit"), QUIT, 15, 400, SOFT, DT_CENTER | DT_VCENTER);
         }
     }
 

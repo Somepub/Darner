@@ -16,6 +16,7 @@ pub(super) type Rgb = (u8, u8, u8);
 /// The faces: headings, and the rows and numbers that line up.
 pub(super) const HEAD: &str = "Segoe UI";
 pub(super) const MONO: &str = "Consolas";
+const CJK: &str = "Microsoft YaHei UI";
 
 /// The colours of every box.
 pub(super) mod theme {
@@ -138,6 +139,7 @@ unsafe extern "system" {
     fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
     fn TextOutW(hdc: *mut c_void, x: i32, y: i32, text: *const u16, count: i32) -> i32;
     fn GetTextExtentPoint32W(hdc: *mut c_void, text: *const u16, count: i32, size: *mut GdiSize) -> i32;
+    fn GetTextExtentExPointW(hdc: *mut c_void, text: *const u16, count: i32, room: i32, fit: *mut i32, widths: *mut i32, size: *mut GdiSize) -> i32;
     fn GdiFlush() -> i32;
 }
 
@@ -168,6 +170,30 @@ impl Face {
     pub(super) const fn head(px: u32) -> Face {
         Face { name: HEAD, px, bold: true }
     }
+
+    fn for_text(self, text: &str) -> Face {
+        if !text.is_ascii() && text.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
+            Face { name: CJK, ..self }
+        } else {
+            self
+        }
+    }
+}
+
+/// Short overlay strings fit on the stack; longer strings use one allocation.
+fn with_text_utf16<R>(text: &str, use_text: impl FnOnce(&[u16]) -> R) -> R {
+    let mut short = [0u16; 128];
+    if text.len() >= short.len() {
+        let mut long = Vec::with_capacity(text.len() + 1);
+        long.extend(text.encode_utf16().chain(Some(0)));
+        return use_text(&long);
+    }
+    let mut count = 0;
+    for unit in text.encode_utf16() {
+        short[count] = unit;
+        count += 1;
+    }
+    use_text(&short[..=count])
 }
 
 /// A picture in memory that GDI draws into: 32 bits a pixel (blue, green, red, unused), the
@@ -287,7 +313,12 @@ impl Canvas {
 
     /// Runs `drawn` with `face` picked into the picture's device context.
     fn with_face<R>(&mut self, face: Face, drawn: impl FnOnce(*mut c_void) -> R) -> R {
-        let name: Vec<u16> = face.name.encode_utf16().chain(Some(0)).collect();
+        use windows::core::w;
+        let (name, charset) = match face.name {
+            CJK => (w!("Microsoft YaHei UI"), 134), // GB2312_CHARSET
+            HEAD => (w!("Segoe UI"), 0),
+            _ => (w!("Consolas"), 0),
+        };
         // SAFETY: a font of our own, picked for the call and deleted after it; `name` is a
         // terminated string that outlives the call.
         unsafe {
@@ -300,7 +331,7 @@ impl Canvas {
                 0,
                 0,
                 0,
-                0,
+                charset,
                 0,
                 0,
                 ANTIALIASED_QUALITY,
@@ -319,25 +350,47 @@ impl Canvas {
 
     /// How wide `text` is in `face`, in pixels.
     pub(super) fn text_width(&mut self, text: &str, face: Face) -> i32 {
-        let utf16: Vec<u16> = text.encode_utf16().collect();
-        if utf16.is_empty() {
+        if text.is_empty() {
             return 0;
         }
-        self.with_face(face, |hdc| {
+        with_text_utf16(text, |utf16| self.with_face(face.for_text(text), |hdc| {
             let mut size = GdiSize { cx: 0, cy: 0 };
-            // SAFETY: `utf16` holds the characters counted; room for the answer.
-            unsafe { GetTextExtentPoint32W(hdc, utf16.as_ptr(), utf16.len() as i32, &mut size) };
+            // SAFETY: the count excludes the terminating NUL; size has room for the answer.
+            unsafe { GetTextExtentPoint32W(hdc, utf16.as_ptr(), (utf16.len() - 1) as i32, &mut size) };
             size.cx
-        })
+        }))
     }
 
     /// As much of `text` from its start as is at most `room` pixels wide in `face`.
     pub(super) fn fitted<'a>(&mut self, text: &'a str, face: Face, room: i32) -> &'a str {
-        let mut end = text.len();
-        while end > 0 && self.text_width(&text[..end], face) > room {
-            end = text[..end].char_indices().next_back().map_or(0, |(at, _)| at);
+        if text.is_empty() || room <= 0 {
+            return "";
         }
-        &text[..end]
+        let selected = face.for_text(text);
+        let fit = with_text_utf16(text, |utf16| self.with_face(selected, |hdc| {
+            let mut fit = 0;
+            let mut size = GdiSize { cx: 0, cy: 0 };
+            // SAFETY: the string is NUL-terminated and both outputs have room. Partial widths are not needed.
+            unsafe {
+                GetTextExtentExPointW(hdc, utf16.as_ptr(), (utf16.len() - 1) as i32, room, &mut fit, std::ptr::null_mut(), &mut size);
+            }
+            fit as usize
+        }));
+        let mut left = fit;
+        let end = text.char_indices().find_map(|(at, c)| {
+            let units = c.len_utf16();
+            if units > left {
+                return Some(at);
+            }
+            left -= units;
+            None
+        }).unwrap_or(text.len());
+        let prefix = &text[..end];
+        // Clipping can remove the last CJK character and change the face used to draw.
+        if selected != face.for_text(prefix) {
+            return self.fitted(prefix, face, room);
+        }
+        prefix
     }
 
     /// Draws `text` with its upper left corner at `(x, y)`, over a shadow `shadow` pixels
@@ -353,13 +406,12 @@ impl Canvas {
 
     #[allow(clippy::too_many_arguments)]
     fn text_from(&mut self, x: i32, y: i32, text: &str, face: Face, color: Rgb, shadow: i32, from_right: bool) {
-        let utf16: Vec<u16> = text.encode_utf16().collect();
-        if utf16.is_empty() {
+        if text.is_empty() {
             return;
         }
-        self.with_face(face, |hdc| {
-            let count = utf16.len() as i32;
-            // SAFETY: `utf16` holds the characters drawn; GDI clips to the picture.
+        with_text_utf16(text, |utf16| self.with_face(face.for_text(text), |hdc| {
+            let count = (utf16.len() - 1) as i32;
+            // SAFETY: the count excludes the terminating NUL; GDI clips to the picture.
             unsafe {
                 let x = if from_right {
                     let mut size = GdiSize { cx: 0, cy: 0 };
@@ -375,7 +427,7 @@ impl Canvas {
                 SetTextColor(hdc, colorref(color));
                 TextOutW(hdc, x, y, utf16.as_ptr(), count);
             }
-        });
+        }));
     }
 
     /// The colour of the pixel at `(x, y)`.

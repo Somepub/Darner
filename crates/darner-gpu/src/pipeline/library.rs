@@ -298,6 +298,9 @@ impl Blob {
 /// whether the view's pages were let go since ([`trim`]).
 static VIEW: [std::sync::atomic::AtomicUsize; 2] = [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
 static LOADED_AT: AtomicU64 = AtomicU64::new(0);
+/// The mapped library file, held open ([`holds`]): the removal report
+/// reads a page that reads as zeros in the view from the file itself.
+static VIEW_FILE: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
 static TRIMMED: AtomicBool = AtomicBool::new(false);
 /// The bytes of the view let go so far, for the memory line.
 pub(crate) static TRIMMED_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -411,6 +414,27 @@ impl Drop for Call {
     }
 }
 
+/// For a crash report (the crashing thread runs it): the library calls running, this
+/// thread's marked. Never waits on the list's lock (the crash may be inside it).
+pub(crate) fn running_calls_at_crash() -> String {
+    let Ok(calls) = CALLS.try_lock() else {
+        return String::new();
+    };
+    let (me, now) = (crate::host::thread_id(), crate::host::now_us());
+    let mut text = String::new();
+    for (thread, what, name, since) in calls.iter() {
+        use std::fmt::Write;
+        let _ = write!(
+            text,
+            "{}pipeline {what} of {name} for {:.1} ms{}",
+            if text.is_empty() { "" } else { "; " },
+            now.saturating_sub(*since) as f64 / 1000.0,
+            if *thread == me { " (this thread)" } else { "" }
+        );
+    }
+    text
+}
+
 /// For the report when the host device is removed: the library calls
 /// running at that moment, whether this run replaced the mapped file and
 /// let its pages go, and how many pages of the mapping read as zeros now.
@@ -465,6 +489,7 @@ pub(crate) fn removal_note() -> String {
     // SAFETY: the view lives as long as the library, which is never dropped.
     let bytes = unsafe { std::slice::from_raw_parts(at as *const u8, len) };
     let (mut zero, mut looked, mut first) = (0u64, 0u64, None);
+    let mut zeros: Vec<usize> = Vec::new();
     for (n, page) in bytes.chunks(4096).enumerate() {
         if n % 4096 == 0 && started.elapsed() > std::time::Duration::from_secs(2) {
             break;
@@ -475,13 +500,47 @@ pub(crate) fn removal_note() -> String {
             if first.is_none() {
                 first = Some(n);
             }
+            if zeros.len() < 64 {
+                zeros.push(n);
+            }
         }
     }
     let _ = write!(text, "; {zero} of the {looked} pages looked at read as zeros now");
     if let Some(first) = first {
-        let _ = write!(text, " (the first is page {first}): the library's contents were lost there");
+        let _ = write!(text, " (the first is page {first})");
+        // The file itself (the handle held, so the one mapped even after
+        // a save renamed another over its name): zeros there too are the
+        // driver's own (Intel's libraries had 18 to 60 such pages, NVIDIA's
+        // and AMD's none), data there was lost from the view.
+        match file_pages_with_data(&zeros) {
+            Some((0, read)) => {
+                let _ = write!(text, "; the file holds zeros in all {read} of them read again: the library's own, nothing lost");
+            }
+            Some((data, read)) => {
+                let _ = write!(text, "; the file holds data in {data} of {read} read again: the library's contents were lost there");
+            }
+            None => text.push_str(": the library's contents were lost there (the file could not be read again)"),
+        }
     }
     text
+}
+
+/// Of the view's `pages`, how many hold a byte that is not zero in the
+/// mapped file itself, and how many were read; `None` without the file.
+fn file_pages_with_data(pages: &[usize]) -> Option<(usize, usize)> {
+    use std::os::windows::fs::FileExt;
+    let file = VIEW_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let file = file.as_ref()?;
+    let mut page = [0u8; 4096];
+    let (mut data, mut read) = (0, 0);
+    for &n in pages {
+        let got = file.seek_read(&mut page, n as u64 * 4096).ok()?;
+        read += 1;
+        if page[..got].iter().any(|&b| b != 0) {
+            data += 1;
+        }
+    }
+    Some((data, read))
 }
 
 /// Lets the mapped library file's pages go from the process's memory once
@@ -716,6 +775,8 @@ fn library() -> Option<&'static Library> {
                     library.mapped_scoped = loaded_scoped;
                     VIEW[1].store(file.len, Ordering::Relaxed);
                     VIEW[0].store(file.at.Value as usize, Ordering::Relaxed);
+                    *VIEW_FILE.lock().unwrap_or_else(|e| e.into_inner()) =
+                        file._file.as_ref().and_then(|f| f.try_clone().ok());
                 }
                 library
             });
@@ -986,6 +1047,9 @@ pub(crate) fn pipeline(
             return Err(crate::memguard::refusal());
         };
         MADE.fetch_add(1, Ordering::Relaxed);
+        // Named for a crash report too: a driver's compiler that faults here (AMD's amdxc64,
+        // the same offsets on several PCs) was otherwise named by its offset alone.
+        let _call = call("make", name);
         return create();
     };
     let began = std::time::Instant::now();
@@ -1854,6 +1918,17 @@ pub(crate) fn wanted_early(key: &str) -> bool {
     used().as_ref().is_some_and(|s| s.contains(key))
 }
 
+/// Whether `key` is on the early list itself (`DARNER_EARLY_ALL` aside).
+pub(crate) fn listed(key: &str) -> bool {
+    used().as_ref().is_some_and(|s| s.contains(key))
+}
+
+/// The early list's entry for the sample-mask variant of the title pipeline with `key`
+/// ([`super::make::masked_drawn`]).
+pub(crate) fn masked_entry(key: &str) -> String {
+    format!("{key}+mask")
+}
+
 /// The keys of the early list: the pipelines earlier runs drew with.
 pub(crate) fn early_keys() -> HashSet<String> {
     used().clone().unwrap_or_default()
@@ -1875,6 +1950,33 @@ pub(crate) fn note_used(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A crash names the pipeline being made, on the crashing thread.
+    #[test]
+    fn a_crash_names_the_pipeline_being_made() {
+        label("[vertex 1, pixel 2]".to_owned());
+        let made = call("make", "crash-test-pipeline");
+        let note = running_calls_at_crash();
+        assert!(note.contains("make of crash-test-pipeline") && note.contains("(this thread)"), "{note}");
+        drop(made);
+        assert!(!running_calls_at_crash().contains("crash-test-pipeline"));
+    }
+
+    /// A page that reads as zeros in the view is read again from the file:
+    /// zeros there count as the library's own, data there as lost.
+    #[test]
+    fn zero_pages_are_read_again_from_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library");
+        let mut bytes = vec![0u8; 3 * 4096];
+        bytes[4096 + 17] = 5;
+        std::fs::write(&path, &bytes).unwrap();
+        *VIEW_FILE.lock().unwrap() = Some(std::fs::File::open(&path).unwrap());
+        assert_eq!(file_pages_with_data(&[0, 2]), Some((0, 2)));
+        assert_eq!(file_pages_with_data(&[0, 1, 2]), Some((1, 3)));
+        *VIEW_FILE.lock().unwrap() = None;
+        assert_eq!(file_pages_with_data(&[0]), None);
+    }
+
     use super::*;
 
     /// A size the host cannot give is refused, not fatal; others are zeros.

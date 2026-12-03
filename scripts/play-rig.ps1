@@ -189,6 +189,22 @@ function Set-StateValue($state, [string]$name, $value) {
 # ---------------------------------------------------------------------------------------------------------------
 # The PC
 # ---------------------------------------------------------------------------------------------------------------
+# An RTX card's generation, as the GeForce series of the same architecture (0: no RTX name), by the layer's own rule
+# (rtx_generation in crates\darner-gpu\src\streamline.rs). A workstation card's number does not say it: "Quadro RTX
+# 5000" is a 20, "RTX A4500" a 30, "RTX 2000 Ada Generation" a 40 and "RTX PRO 4000 Blackwell" a 50.
+function Get-RtxGeneration([string]$name) {
+    # Letters and digits only, so that marks ("RTX(TM) 5080") do not hide the number.
+    $n = ' ' + ($name -creplace '[^A-Za-z0-9]+', ' ').ToUpperInvariant() + ' '
+    if ($n -cnotmatch ' RTX') { return 0 }
+    if ($n -cmatch ' BLACKWELL | RTX\S* PRO ') { return 50 }
+    if ($n -cmatch ' ADA ') { return 40 }
+    if ($n -cmatch ' RTX\S* A[0-9]') { return 30 }
+    if ($n -cnotmatch 'RTX ?(?:TM )?(?:R )?([0-9]{2})[0-9]{2}(?![0-9])') { return 0 }
+    $series = [int]$Matches[1]
+    if ($n.Contains(' QUADRO ')) { return 20 }
+    return $series
+}
+
 function Get-Rig([string]$gameExe, [string]$darnerExe) {
     $os = Get-CimInstance Win32_OperatingSystem
     $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
@@ -226,7 +242,7 @@ function Get-Rig([string]$gameExe, [string]$darnerExe) {
             }
         }
     }
-    $generation = if ($gpu.Name -match 'RTX\s*(\d{2})\d{2}') { [int]$Matches[1] } else { 0 }
+    $generation = Get-RtxGeneration $gpu.Name
 
     $hags = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name HwSchMode -ErrorAction SilentlyContinue).HwSchMode -eq 2
 

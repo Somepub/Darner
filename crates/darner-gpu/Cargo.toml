@@ -15,6 +15,7 @@ zlib-rs.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
 tempfile.workspace = true
+darner-core.workspace = true
 darner-formats.workspace = true
 darner-simd.workspace = true
 darner-pipeline.workspace = true

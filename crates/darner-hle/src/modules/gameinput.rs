@@ -69,7 +69,7 @@ mod menu_pad;
 
 /// Whether a PlayStation pad is connected now (DualSense, DualSense Edge or
 /// DualShock 4, on USB or Bluetooth), for the runner's prompt choice
-/// (`DARNER_PROMPTS=auto`). False with `DARNER_DUALSENSE=0`.
+/// (unless `DARNER_PROMPTS` names a family). False with `DARNER_DUALSENSE=0`.
 pub fn playstation_pad_present() -> bool {
     #[cfg(windows)]
     {
@@ -496,9 +496,10 @@ fn bindings_only() -> bool {
 }
 
 /// The stand-in pad from `bindings.ini` alone: `bound` its buttons, `axes` its trigger and
-/// left-stick keys in `mnk::AXES`' order (LT, RT, MoveLeft, MoveRight, MoveDown, MoveUp). Driving,
+/// stick keys in `mnk::AXES`' order (LT, RT, MoveLeft, MoveRight, MoveDown, MoveUp, LookLeft,
+/// LookRight, LookDown, LookUp; the mouse's look is merged in after). Driving,
 /// MoveUp and MoveDown also press the right and left triggers, as the table's W and S do.
-fn bound_only_pad(keys: &[KeyState], bound: &[(u8, u32)], axes: &[Vec<u8>; 6], driving: bool) -> PadState {
+fn bound_only_pad(keys: &[KeyState], bound: &[(u8, u32)], axes: &[Vec<u8>; 10], driving: bool) -> PadState {
     // A bound letter counts by its place, as the table's do ([`pad_key`]); other keys by
     // their virtual key.
     let held = |vk: u8| keys.iter().any(|k| pad_key(k) == vk || same_key(vk, k.virtual_key));
@@ -506,7 +507,8 @@ fn bound_only_pad(keys: &[KeyState], bound: &[(u8, u32)], axes: &[Vec<u8>; 6], d
     let buttons = bound.iter().fold(0, |all, &(vk, bit)| if held(vk) { all | bit } else { all });
     let (lt, rt, left_x, up, down) = (axis(0), axis(1), axis(3) - axis(2), axis(5), axis(4));
     let (left_trigger, right_trigger, left_y) = if driving { (lt.max(down), rt.max(up), 0.0) } else { (lt, rt, up - down) };
-    PadState { buttons, left_trigger, right_trigger, left_x, left_y, ..Default::default() }
+    let (right_x, right_y) = (axis(7) - axis(6), axis(9) - axis(8));
+    PadState { buttons, left_trigger, right_trigger, left_x, left_y, right_x, right_y }
 }
 
 fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
@@ -515,6 +517,19 @@ fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
     if !native_mouse_enabled() && let Some(state) = mnk::sample() {
         return scale_key_sticks_live(state, false);
     }
+    #[cfg(windows)]
+    let bound = mnk::bound_buttons();
+    #[cfg(not(windows))]
+    let bound: Option<Vec<(u8, u32)>> = None;
+    stand_in_pad(keys, seat, bound.as_deref())
+}
+
+/// The keys' stand-in pad. With mouse and keyboard on, `bindings.ini`'s buttons (`bound`)
+/// count, and a key it binds to a button drives only that, not also what the table has
+/// on it: a button (F was the left stick's click in the table and the Y button, get in a
+/// vehicle, in the file), a trigger or a stick (C is the right trigger in the table:
+/// bound to the B button, it pressed both).
+fn stand_in_pad(keys: &[KeyState], seat: VehicleSeat, bound: Option<&[(u8, u32)]>) -> PadState {
     let on_key = |vk: u8| -> f32 {
         if keys.iter().any(|k| pad_key(k) == vk) {
             1.0
@@ -522,21 +537,17 @@ fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
             0.0
         }
     };
-    let on = |control| on_key(fallback_key(control));
+    let rebound = |vk: u8| bound.is_some_and(|b| b.iter().any(|&(key, _)| same_key(key, vk)));
+    let on = |control| {
+        let vk = fallback_key(control);
+        if rebound(vk) { 0.0 } else { on_key(vk) }
+    };
     let driving = seat == VehicleSeat::Driver;
-    // With mouse and keyboard on, `bindings.ini`'s buttons count, and a key it binds
-    // drives only what it binds there, not also the table's button (F was the left
-    // stick's click in the table and the Y button, get in a vehicle, in the file).
-    #[cfg(windows)]
-    let bound = mnk::bound_buttons();
-    #[cfg(not(windows))]
-    let bound: Option<Vec<(u8, u32)>> = None;
-    let rebound = |vk: u8| bound.as_ref().is_some_and(|b| b.iter().any(|&(key, _)| same_key(key, vk)));
     // `DARNER_BINDINGS_ONLY=1`: the file's keys replace the table's, buttons, triggers and the
     // left stick alike, and the table's look keys (I/J/K/L) are off (the mouse looks); a key the
     // file does not list does nothing (codeberg #312: View = M still fired on Tab).
     #[cfg(windows)]
-    if bindings_only() && let (Some(bound), Some(axes)) = (bound.as_ref(), mnk::bound_axes()) {
+    if bindings_only() && let (Some(bound), Some(axes)) = (bound, mnk::bound_axes()) {
         return scale_key_sticks_live(bound_only_pad(keys, bound, &axes, driving), true);
     }
     let buttons = FALLBACK_BUTTONS
@@ -545,7 +556,7 @@ fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
             !(driving && matches!(vk, 0xA0..=0xA3)) && !rebound(vk) && on_key(vk) != 0.0
         })
         .fold(0, |all, (_, bit)| all | bit);
-    let buttons = bound.iter().flatten().fold(buttons, |all, &(vk, bit)| {
+    let buttons = bound.into_iter().flatten().fold(buttons, |all, &(vk, bit)| {
         // A bound letter counts by its place, as the table's do ([`pad_key`]); other keys
         // by their virtual key.
         if keys.iter().any(|k| pad_key(k) == vk || same_key(vk, k.virtual_key)) { all | bit } else { all }
@@ -770,6 +781,20 @@ pub(crate) fn a_device_id() -> [u8; 32] {
     Device::new(0).info.id
 }
 
+/// `GameInputRumbleMotor`: low and high frequency, left and right trigger.
+/// The title only builds and sends trigger effects when the device claims
+/// the trigger motors, so `DARNER_DS_TRIGGERS` has to report them too.
+fn rumble_motors(index: usize) -> u32 {
+    if index > FALLBACK {
+        return 0;
+    }
+    #[cfg(any(windows, test))]
+    if playstation::enabled() {
+        return 0xF;
+    }
+    0x3
+}
+
 impl Device {
     fn new(index: usize) -> Device {
         let mut id = [0; 32];
@@ -780,8 +805,7 @@ impl Device {
             id,
             root_id: id,
             supported_input: kind(index),
-            // Low and high frequency.
-            rumble_motors: if index <= FALLBACK { 0x3 } else { 0 },
+            rumble_motors: rumble_motors(index),
             ..Default::default()
         };
         Device {
@@ -1730,10 +1754,9 @@ extern "system" fn device_status(this: *const Device) -> u32 {
         0
     }
 }
-// shortcut: trigger motors are dropped (XInput has none). The host API that
-// drives them without a redistributable is Windows.Gaming.Input (WinRT
-// `Gamepad.Vibration`), which needs WinRT bindings this crate lacks outside
-// diagnostics builds; the title sends trigger levels in slot 0x50.
+// The title sends the two motor levels and the two trigger levels in slot
+// 0x50; XInput has no triggers, so only the HID DualSense gets them (as an
+// adaptive-trigger vibration effect, behind `DARNER_DS_TRIGGERS`).
 /// `GameInputBatteryState`: four rates and capacities, then the status.
 #[repr(C)]
 struct BatteryState {
@@ -1779,12 +1802,18 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     if device.index >= PADS && !(one_pad && device.index == FALLBACK) {
         return;
     }
-    let [low, high, ..] = if params.is_null() {
+    let [low, high, left_trigger, right_trigger] = if params.is_null() {
         [0.0; 4]
     } else {
-        // SAFETY: checked non-null; four motor levels.
+        // SAFETY: checked non-null; four levels.
         unsafe { *params }
     };
+    #[cfg(windows)]
+    if playstation::enabled() {
+        playstation::set_levels(left_trigger, right_trigger);
+    }
+    #[cfg(not(windows))]
+    let _ = (left_trigger, right_trigger);
     let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
     let mut source = lock(&device.hub().source);
     if one_pad {
@@ -1992,6 +2021,8 @@ static READING: Table<33> = Table([
 ]);
 
 pub(crate) fn module() -> HleModule {
+    #[cfg(windows)]
+    playstation::install_hook();
     HleModule {
         name: "gameinput",
         dlls: &["gameinput.dll"],
@@ -2709,6 +2740,26 @@ fn map_drag_stick_fallback(dx: i32, dy: i32, sens: f32, invert: bool) -> (f32, f
         (-(dx as f32) * sign * scale).clamp(-1.0, 1.0),
         ((dy as f32) * sign * scale).clamp(-1.0, 1.0),
     )
+}
+
+/// `DARNER_WHEEL_HOLD=1` (off by default, read once): in the driver seat, right mouse held
+/// across the radial wheel opening keeps the left shoulder pressed, so the wheel stays open
+/// until the button is let go. Without it the left shoulder drops once the wheel is active
+/// (`overlay_mouse_mapping`), and the wheel opens and closes in a loop while right mouse is held.
+fn wheel_hold() -> bool {
+    darner_gpu::asked_for!("DARNER_WHEEL_HOLD")
+}
+static WHEEL_HOLD_LATCH: AtomicBool = AtomicBool::new(false);
+
+/// One step of [`wheel_hold`]: whether the left shoulder is still to be held. `latch` is set
+/// once the wheel is open with right mouse down and cleared when the button comes up.
+fn wheel_hold_step(latch: &mut bool, rmb: bool, wheel_active: bool) -> bool {
+    if !rmb {
+        *latch = false;
+    } else if wheel_active {
+        *latch = true;
+    }
+    *latch
 }
 
 pub fn native_mouse_enabled() -> bool {
@@ -3970,8 +4021,19 @@ mod host {
                     let lmb = phys_lmb && !super::SWALLOW_LMB.load(Ordering::Relaxed);
                     let rmb = phys_rmb && !super::SWALLOW_RMB.load(Ordering::Relaxed);
                     let mmb = phys_mmb && !super::SWALLOW_MMB.load(Ordering::Relaxed);
-                    let (buttons, left_trigger, right_trigger) =
+                    let (mut buttons, left_trigger, right_trigger) =
                         super::overlay_mouse_mapping(seat, wheel_active, lmb, rmb, mmb);
+                    // `DARNER_WHEEL_HOLD=1` (off by default): right mouse held across the
+                    // radial wheel opening in the driver seat keeps the left shoulder pressed.
+                    if super::wheel_hold() && seat == crate::mousehook::VehicleSeat::Driver {
+                        let mut latch = super::WHEEL_HOLD_LATCH.load(Ordering::Relaxed);
+                        if super::wheel_hold_step(&mut latch, rmb, wheel_active) {
+                            buttons |= super::LEFT_SHOULDER;
+                        }
+                        super::WHEEL_HOLD_LATCH.store(latch, Ordering::Relaxed);
+                    } else {
+                        super::WHEEL_HOLD_LATCH.store(false, Ordering::Relaxed);
+                    }
 
                     let wheel = {
                         let mut ws = super::lock(&super::WHEEL_STATE);
@@ -4609,6 +4671,18 @@ mod tests {
         let hub = Hub::new(Box::new(Fake(Arc::clone(&host))), one_pad);
         hub.poll();
         (hub, host)
+    }
+
+    /// With bindings only, the file's look keys push the right stick (car jack, fishing).
+    #[test]
+    fn bound_look_keys_push_the_right_stick() {
+        let mut axes: [Vec<u8>; 10] = Default::default();
+        axes[6] = vec![0x25];
+        axes[9] = vec![0x26];
+        let pad = bound_only_pad(&[key(0x25), key(0x26)], &[], &axes, false);
+        assert_eq!((pad.right_x, pad.right_y, pad.left_x), (-1.0, 1.0, 0.0));
+        let pad = bound_only_pad(&[], &[], &axes, false);
+        assert_eq!((pad.right_x, pad.right_y), (0.0, 0.0));
     }
 
     fn key(virtual_key: u8) -> KeyState {
@@ -5470,6 +5544,27 @@ mod tests {
     }
 
     #[test]
+    fn a_key_bound_to_a_button_does_not_also_drive_its_trigger_or_stick() {
+        let keys = vec![key(b'C'), key(b'Z'), key(b'W'), key(b'I')];
+        let stock = stand_in_pad(&keys, VehicleSeat::None, None);
+        assert_eq!((stock.left_trigger, stock.right_trigger), (1.0, 1.0));
+        assert_eq!((stock.left_y, stock.right_y), (1.0, 1.0));
+        // C and I bound to buttons: their trigger and stick are let go, Z and W stay.
+        let bound = [(b'C', B), (b'I', X)];
+        for seat in [VehicleSeat::None, VehicleSeat::Passenger] {
+            let pad = stand_in_pad(&keys, seat, Some(&bound));
+            assert_eq!(pad.buttons & (B | X), B | X);
+            assert_eq!((pad.left_trigger, pad.right_trigger), (1.0, 0.0));
+            assert_eq!((pad.left_y, pad.right_y), (1.0, 0.0));
+        }
+        // At the wheel W is the gas, whatever C is bound to.
+        let pad = stand_in_pad(&[key(b'C'), key(b'W')], VehicleSeat::Driver, Some(&bound));
+        assert_eq!(pad.right_trigger, 1.0);
+        let pad = stand_in_pad(&[key(b'C')], VehicleSeat::Driver, Some(&bound));
+        assert_eq!((pad.right_trigger, pad.buttons), (0.0, B));
+    }
+
+    #[test]
     fn driver_vs_passenger_seat_remaps_throttle_pitch_and_mouse_buttons() {
         let keys = vec![key(b'W'), key(b'F'), key(0x20), key(0xA0), key(0xA2)];
         // On foot / passenger: W drives left_y, LShift/LCtrl press L3/R3.
@@ -5507,6 +5602,23 @@ mod tests {
             overlay_mouse_mapping(VehicleSeat::Driver, true, true, true, false),
             (0, 0.0, 0.0)
         );
+        // DARNER_WHEEL_HOLD: right mouse held while the wheel goes closed -> open -> stays held
+        // until right mouse comes up; the wheel opening with right mouse up sets nothing.
+        let mut latch = false;
+        let seq = [
+            (true, false),
+            (true, true),
+            (true, true),
+            (true, false),
+            (false, false),
+            (false, true),
+        ];
+        let out: Vec<bool> = seq
+            .iter()
+            .map(|&(rmb, active)| wheel_hold_step(&mut latch, rmb, active))
+            .collect();
+        assert_eq!(out, [false, true, true, true, false, false]);
+
         // Passenger / None / AircraftPilot keep RMB -> LT, LMB -> RT.
         assert_eq!(
             overlay_mouse_mapping(VehicleSeat::Passenger, false, true, true, false),
@@ -5531,6 +5643,15 @@ mod tests {
         assert_eq!(pilot_pitch_down.left_y, -1.0);
         assert_eq!(pilot_pitch_down.left_trigger, 1.0);
         assert_eq!(pilot_pitch_down.right_trigger, 1.0);
+    }
+
+    #[test]
+    fn wheel_hold_is_asked_for_with_exactly_one() {
+        // `asked_for!`: on only when `DARNER_WHEEL_HOLD` is exactly `1`, and the same answer
+        // on every call (read once).
+        let asked = std::env::var_os("DARNER_WHEEL_HOLD").is_some_and(|v| v == "1");
+        assert_eq!(wheel_hold(), asked);
+        assert_eq!(wheel_hold(), asked);
     }
 
     #[test]

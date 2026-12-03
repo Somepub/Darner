@@ -81,7 +81,10 @@ $gpuName = (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue 
 # because play-nvidia.ps1 reads that same file over anything passed to it.
 $fgType = 'auto'
 if ($env:NVIDIA_FG_TYPE -in 'auto', 'dlss', 'fsr') { $fgType = $env:NVIDIA_FG_TYPE }
-$menuFile = Join-Path $repo 'darner-settings.txt'
+# Where play-nvidia.ps1 reads it: in DARNER_HOME (a relative one from here) when that is set, else in this
+# folder. (Not Join-Path: it stops this script when DARNER_HOME is on a drive that is not there.)
+$menuDir = if ($env:DARNER_HOME) { [IO.Path]::Combine((Get-Location).ProviderPath, $env:DARNER_HOME) } else { $repo }
+$menuFile = [IO.Path]::Combine($menuDir, 'darner-settings.txt')
 if (Test-Path -LiteralPath $menuFile) {
     foreach ($line in Get-Content -LiteralPath $menuFile) {
         if ($line -match '^\s*DARNER_MENU_FG_TYPE\s*=\s*(\w*)' -and $Matches[1] -in 'auto', 'dlss', 'fsr') { $fgType = $Matches[1] }

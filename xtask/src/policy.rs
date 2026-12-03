@@ -285,10 +285,18 @@ mod tests {
             !check("data.bin", b"hello").is_empty(),
             "extension not allowed"
         );
-        assert!(
-            !check("a.rs", &vec![b'a'; 600 * 1024]).is_empty(),
-            "too big"
-        );
+    }
+
+    /// Short lines, so that no other rule refuses the file.
+    #[test]
+    fn rejects_only_files_over_the_size_limit() {
+        let mut text = b"a\n".repeat(super::MAX_FILE_SIZE / 2);
+        assert_eq!(text.len(), super::MAX_FILE_SIZE);
+        assert!(check("a.rs", &text).is_empty());
+        text.push(b'\n');
+        let problems = check("a.rs", &text);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("byte limit"), "{problems:?}");
     }
 
     #[test]

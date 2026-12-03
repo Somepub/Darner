@@ -1080,6 +1080,24 @@ fn prefetch() {
     });
 }
 
+/// A draw under the console's sample mask asked for the masked variant of the title pipeline
+/// `plain` for the first time: noted on the early list under the plain pipeline's key, which
+/// is known when the title creates the pipeline (the variant's own is not, until a draw).
+pub(crate) fn masked_drawn(plain: &Pending) {
+    super::library::note_used(&super::library::masked_entry(&plain.key));
+}
+
+/// Whether an earlier run drew with the sample-mask variant of `plain`: made at creation then,
+/// as the plain one. Nutro_Bot (RTX 5080, 2026-12-03): after a full preload plain pipelines
+/// took ~6 ms in play, the masked variants ~440 ms each (some over 1 s), none made ahead.
+/// `DARNER_MASKED_EARLY=0`: made on the first masked draw only, as before.
+pub(crate) fn masked_wanted(plain: &Pending) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_MASKED_EARLY").is_none_or(|v| v != "0"))
+        && plain.left_out.is_none()
+        && super::library::listed(&super::library::masked_entry(&plain.key))
+}
+
 /// At the title's creation of a pipeline: starts it at once if an earlier
 /// run drew with it (during loading, so the world's first frames find it),
 /// or if it is a confirmed opening-scene / bake producer.
@@ -2407,13 +2425,31 @@ mod tests {
     /// gets the same pending pipeline; one not on the list gets its own.
     #[test]
     fn a_pipeline_made_ready_is_the_one_the_title_gets() {
-        let graphics = || None;
-        let first = adopt(Pending::new(Vec::new(), graphics()));
-        let again = adopt(Pending::new(Vec::new(), graphics()));
+        // A key of its own: the empty one is other tests' too, and marking it used here
+        // made their pipelines shared ones (a failure now and then in the whole suite).
+        let shaders = || {
+            vec![Arc::new(Shader {
+                stage: "compute",
+                hash: "made-ready-test".to_owned(),
+                container: Vec::new(),
+                #[cfg(windows)]
+                ambient: None,
+                #[cfg(windows)]
+                mirror: None,
+                #[cfg(windows)]
+                translated: OnceLock::new(),
+                #[cfg(windows)]
+                masked: false,
+                #[cfg(windows)]
+                masked_twin: OnceLock::new(),
+            })]
+        };
+        let first = adopt(Pending::new(shaders(), None));
+        let again = adopt(Pending::new(shaders(), None));
         assert!(!Arc::ptr_eq(&first, &again), "not on the early list: each its own");
         super::super::library::note_used(&first.key);
-        let ready = adopt(Pending::new(Vec::new(), graphics()));
-        let title = adopt(Pending::new(Vec::new(), graphics()));
+        let ready = adopt(Pending::new(shaders(), None));
+        let title = adopt(Pending::new(shaders(), None));
         assert!(Arc::ptr_eq(&ready, &title), "on the early list: one for its key");
     }
 

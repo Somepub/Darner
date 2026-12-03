@@ -32,7 +32,9 @@ and GPU memory readings so the effect can be checked.
 On Windows, `DARNER_CARD_CPU_FILE=1` backs the CPU mirrors of two-sided GPU
 buffers with temporary files under the configured cache's `cpu-mirrors`
 directory. It is off by default. The files are unmapped and deleted when
-their owning mirrors go away, including when the process exits.
+their owning mirrors go away, including when the process exits. A run that
+ends with the PC (a reset, a power cut) leaves its files; the next start
+removes them.
 
 The GPU still consumes submission-owned snapshots. No file mapping is
 imported into D3D12, and single-sided buffers keep their existing storage.

@@ -36,6 +36,18 @@
 //!    the same `int3` with a 3840x2160 output from a 1280x720 scene, asking
 //!    517.9 MB. Its entries are the same array's, so up to the Series X's
 //!    710 MB needs no other array; nothing larger is done for it.
+//!
+//! 3. The streaming (tile) heap (`DARNER_TILE_HEAP_MB=<MiB>`), the other
+//!    way round: smaller, for a PC with little RAM. On Series X the title
+//!    asks for a 6,236 MiB streaming heap at start (`movabs r11, imm64` at
+//!    +0x24796bc) and fills it as a cache; all title memory is pinned RAM
+//!    here, so on 16 GB of RAM little stays free. The size in that
+//!    instruction is replaced. Below 1,024 MiB the title stops in System
+//!    Init. The offset and bytes are from lobomfz/VIctory-xmem PR #264
+//!    (author Simo). Their numbers (RX 9070 16 GB, Ryzen 7 5700X3D, 16 GB
+//!    RAM, not ours): stock 6,236 MiB was OOM-killed, 127-151 MB free; 3,977
+//!    (the Series S size) ran through, least free RAM 1,808 MB, p99 80 ms
+//!    against 150-238 ms.
 
 use anyhow::{Context, Result, ensure};
 use darner_loader::PreparedImage;
@@ -86,6 +98,50 @@ pub(super) fn prepare_rt_heap(image: &mut PreparedImage, console: &HeapTable, by
     ensure!(bytes > heap, "the render-target heap asked for is not bigger than the stock one");
     *field::<8>(image, console.rt_heap())? = bytes.to_le_bytes();
     *field::<8>(image, console.table)? = (total + (bytes - heap)).to_le_bytes();
+    Ok(())
+}
+
+/// The title's Series X streaming heap size, in MiB.
+const STOCK_TILE_HEAP_MB: u64 = 6236;
+/// The least `DARNER_TILE_HEAP_MB` accepted (below it the title stops in System Init).
+const MIN_TILE_HEAP_MB: u64 = 1024;
+/// `movabs r11, 0x185c00000`: the stock size load.
+const TILE_HEAP_SITE: u32 = 0x0247_96bc;
+const STOCK_TILE_HEAP_CODE: [u8; 10] = [0x49, 0xbb, 0x00, 0x00, 0xc0, 0x85, 0x01, 0x00, 0x00, 0x00];
+
+/// `DARNER_TILE_HEAP_MB=<MiB>`, 1,024 to 6,236; `None` if unset or out of
+/// range (said why on standard error).
+pub(super) fn tile_heap_asked() -> Option<u64> {
+    let spec = std::env::var("DARNER_TILE_HEAP_MB").ok()?;
+    let mb = parse_tile_heap_mb(&spec);
+    if mb.is_none() {
+        eprintln!("DARNER_TILE_HEAP_MB={spec}: expected MiB from {MIN_TILE_HEAP_MB} to {STOCK_TILE_HEAP_MB}; ignored");
+    }
+    mb
+}
+
+fn parse_tile_heap_mb(spec: &str) -> Option<u64> {
+    spec.trim().parse::<u64>().ok().filter(|mb| (MIN_TILE_HEAP_MB..=STOCK_TILE_HEAP_MB).contains(mb))
+}
+
+/// The size load with `mb` MiB in place of the title's.
+fn tile_heap_code(mb: u64) -> [u8; 10] {
+    let mut code = STOCK_TILE_HEAP_CODE;
+    code[2..].copy_from_slice(&(mb << 20).to_le_bytes());
+    code
+}
+
+/// Patches `image`: the Series X streaming heap is `mb` MiB. Refused unless
+/// the build is the retail one and the instruction is the stock one.
+pub(super) fn prepare_tile_heap(image: &mut PreparedImage, mb: u64) -> Result<()> {
+    ensure!(
+        image.original_hash.to_hex().as_str() == RETAIL_BUILD,
+        "the streaming heap is only known for the retail build {RETAIL_BUILD}"
+    );
+    ensure!((MIN_TILE_HEAP_MB..=STOCK_TILE_HEAP_MB).contains(&mb), "the streaming heap asked for is out of range");
+    let at = field::<10>(image, TILE_HEAP_SITE)?;
+    ensure!(*at == STOCK_TILE_HEAP_CODE, "unexpected bytes at the streaming heap size (+{TILE_HEAP_SITE:#x}); another build?");
+    *at = tile_heap_code(mb);
     Ok(())
 }
 
@@ -234,6 +290,36 @@ fn field<const N: usize>(image: &mut PreparedImage, rva: u32) -> Result<&mut [u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_heap_sizes_parse() {
+        assert_eq!(parse_tile_heap_mb("3977"), Some(3977));
+        assert_eq!(parse_tile_heap_mb(" 6236 "), Some(6236));
+        assert_eq!(parse_tile_heap_mb("1024"), Some(1024));
+        assert_eq!(parse_tile_heap_mb("1023"), None);
+        assert_eq!(parse_tile_heap_mb("6237"), None);
+        assert_eq!(parse_tile_heap_mb("big"), None);
+        assert_eq!(parse_tile_heap_mb(""), None);
+    }
+
+    #[test]
+    fn tile_heap_code_keeps_the_instruction() {
+        assert_eq!(tile_heap_code(STOCK_TILE_HEAP_MB), STOCK_TILE_HEAP_CODE);
+        assert_eq!(tile_heap_code(3977), [0x49, 0xbb, 0x00, 0x00, 0x90, 0xf8, 0x00, 0x00, 0x00, 0x00]);
+    }
+
+    /// With the retail executable (as below): patched, then refused because
+    /// the bytes are no longer the stock ones; without it, nothing is checked.
+    #[test]
+    fn shrinks_the_tile_heap() {
+        let Some(bytes) = retail() else { return };
+        let mut image = darner_loader::prepare(&bytes).unwrap();
+        assert_eq!(*field::<10>(&mut image, TILE_HEAP_SITE).unwrap(), STOCK_TILE_HEAP_CODE);
+        assert!(prepare_tile_heap(&mut image, 512).is_err());
+        prepare_tile_heap(&mut image, 3977).unwrap();
+        assert_eq!(*field::<10>(&mut image, TILE_HEAP_SITE).unwrap(), tile_heap_code(3977));
+        assert!(prepare_tile_heap(&mut image, 3000).is_err());
+    }
 
     fn retail() -> Option<Vec<u8>> {
         Some(std::fs::read(std::env::var_os("DARNER_DISPLAY_PROFILE_TEST_IMAGE")?).unwrap())

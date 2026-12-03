@@ -96,6 +96,11 @@ struct Totals {
 }
 
 pub fn run(paths: Vec<PathBuf>, verbose: bool, disasm: bool) -> Result<()> {
+    let save = std::env::var_os("DARNER_SHADER_SAVE").map(PathBuf::from);
+    // Saved shaders are game-derived (rule #1).
+    if let Some(dir) = &save {
+        darner_core::ensure_outside_repo(dir)?;
+    }
     let paths = crate::default_paths(paths)?;
     let mut t = Totals::default();
     // `DARNER_SHADER_ONLY=<hash>,<hash>`: only the containers with these hashes (the 16
@@ -104,7 +109,6 @@ pub fn run(paths: Vec<PathBuf>, verbose: bool, disasm: bool) -> Result<()> {
     let only: Option<Vec<String>> = std::env::var("DARNER_SHADER_ONLY")
         .ok()
         .map(|v| v.split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect());
-    let save = std::env::var_os("DARNER_SHADER_SAVE").map(PathBuf::from);
     for root in &paths {
         for entry in walkdir::WalkDir::new(root)
             .into_iter()

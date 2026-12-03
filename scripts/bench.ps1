@@ -39,10 +39,11 @@ The title is started as `darner play <exe> --dlss .. --set ..`: the
 launcher's settings (ray tracing, the pipeline book, ...) with the options
 below on top. `play` clears every other DARNER_* variable, so the run's own
 (keys file, capture folder) go through --set. The F1 menu's saved choices
-(%LOCALAPPDATA%\darner\darner-settings.txt) would override --dlss, the
-frame generation options and the resolution: the script stops when they
-differ from what it was asked for (-AllowMenuFile runs anyway); other saved
-switches are listed in the summary's notes. What `play` finally used (its log
+(darner-settings.txt in DARNER_HOME, else in %LOCALAPPDATA%\darner) would
+override --dlss, the frame generation options and the resolution: the script
+stops when they differ from what it was asked for (-AllowMenuFile runs
+anyway); other saved switches are listed in the summary's notes. What `play`
+finally used (its log
 file's header) is in summary.json as `effective`.
 
 Every run starts from the same saves: the title's data folder (the configured
@@ -98,7 +99,7 @@ param(
     # They go to `darner play --set`, after the options below (they win).
     [object]$Switches = @{},
     # The title's own ray tracing (DARNER_BVH_BUILDER=1/0); default: as
-    # `play` has it (on).
+    # `play` has it (off, unless the F1 menu's file or -Switches turns it on).
     [ValidateSet('default', 'on', 'off')][string]$RayTracing = 'default',
     # DLSS in place of the title's upscaling (`play --dlss`); off or quality
     # for the baseline. Needs NVIDIA's files (`darner get-dlss`) unless off.
@@ -837,7 +838,7 @@ $playArgs += @('--res', $runResolution)
 foreach ($k in $playSet.Keys) { $playArgs += @('--set', "`"$k=$($playSet[$k])`"") }
 $config = [ordered]@{
     resolution      = $runResolution
-    ray_tracing      = $(if ($RayTracing -eq 'default') { 'default (on)' } else { $RayTracing })
+    ray_tracing      = $RayTracing
     dlss             = $Dlss
     frame_generation = $FrameGen
     pipeline_book    = $PipelineBook
@@ -845,9 +846,12 @@ $config = [ordered]@{
     route            = $(if (-not $Route) { $null } elseif (Test-Path -LiteralPath $Route -PathType Leaf) { "$(Split-Path -Leaf $Route) ($routeHash)" } else { "inline ($routeHash)" })
 }
 
+# Where `play` keeps its files (home() in play.rs). It starts in $root, so a relative DARNER_HOME is under that.
+# (Not Join-Path below: it stops the script when DARNER_HOME is on a drive that is not there.)
+$darnerHome = if ($env:DARNER_HOME) { [IO.Path]::Combine($root, $env:DARNER_HOME) } else { Join-Path $env:LOCALAPPDATA 'darner' }
 # `play` reads the F1 menu's saved choices over its options (settings() in play.rs).
 $menuNotes = New-Object System.Collections.Generic.List[string]
-$menuFile = Join-Path $env:LOCALAPPDATA 'darner\darner-settings.txt'
+$menuFile = [IO.Path]::Combine($darnerHome, 'darner-settings.txt')
 if (Test-Path -LiteralPath $menuFile) {
     $saved = @{}
     foreach ($l in Get-Content -LiteralPath $menuFile) {
@@ -882,7 +886,7 @@ if ($Dlss -ne 'off') {
     $sl = @()
     if ($env:DARNER_STREAMLINE_DIR) { $sl += $env:DARNER_STREAMLINE_DIR }
     $here = Split-Path -Parent $darner
-    $sl += (Join-Path $env:LOCALAPPDATA 'darner\nvidia-sdk\Streamline\bin\x64'), (Join-Path $here 'nvidia-sdk\Streamline\bin\x64'), $here
+    $sl += [IO.Path]::Combine($darnerHome, 'nvidia-sdk\Streamline\bin\x64'), (Join-Path $here 'nvidia-sdk\Streamline\bin\x64'), $here
     if (-not ($sl | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'sl.interposer.dll') })) {
         throw "no NVIDIA files (sl.interposer.dll) for -Dlss ${Dlss}: run 'darner get-dlss' first, or use -Dlss off"
     }

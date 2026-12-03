@@ -4591,7 +4591,10 @@ fn title_memory_own() -> bool {
 fn title_used(process_commit: usize, own: Option<u64>, limit: usize, mode: TitleMemory) -> usize {
     let kept = || process_commit.min(limit / 100 * 85);
     match (mode, own) {
-        (TitleMemory::Own, Some(own)) => usize::try_from(own).unwrap_or(usize::MAX),
+        // Held under the same 85 % as unset: a walk that counted past the limit told the title
+        // 0 MB available (seen at a crash on an RX 9060 XT, Series S, 2026-12-03, available 0 of
+        // 7,776 MB with 6.6 GB committed; that crash itself came without `own` too).
+        (TitleMemory::Own, Some(own)) => usize::try_from(own).unwrap_or(usize::MAX).min(limit / 100 * 85),
         (TitleMemory::Process, _) => process_commit,
         _ => kept(),
     }
@@ -5413,6 +5416,11 @@ mod tests {
         assert_eq!(title_used(process, None, limit_bytes, TitleMemory::Own), process.min(limit_bytes / 100 * 85));
         assert_eq!(title_used(1 << 20, None, limit_bytes, TitleMemory::Kept), 1 << 20, "under the limit: as it is");
         assert!(title_used(usize::MAX, Some(own), limit_bytes, TitleMemory::Kept) < limit_bytes);
+        assert_eq!(
+            title_used(process, Some(limit + (1 << 30)), limit_bytes, TitleMemory::Own),
+            limit_bytes / 100 * 85,
+            "its own counted past the limit: still something available"
+        );
         // SAFETY: plain data; zero is a valid value.
         let mut s: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
         title_memory_status(&mut s, limit, process as u64);

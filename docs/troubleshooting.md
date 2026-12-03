@@ -2,7 +2,7 @@
 
 The questions asked most often in the issues, with the answers given there.
 Before opening a new issue, update to the
-[latest release](https://codefloe.com/TrustNo1/Darner/releases/latest)
+[latest release](https://git.gtahub.st/TrustNo1/Darner/releases/latest)
 and look for your error below. Many crashes reported on older releases are
 already fixed.
 

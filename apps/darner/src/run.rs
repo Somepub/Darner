@@ -434,17 +434,14 @@ pub fn run(
     let fsr_path = std::env::var_os("DARNER_FSR_PATH").is_some_and(|v| v == "1");
     // (FSR 3 frame generation reads the upscaling's inputs as DLSS Frame
     // Generation does: the title renders through its FidelityFX path too.)
-    // Series S keeps its established title dimensions. Series X uses the
-    // existing startup scale patch only when the host upscaler passed preflight.
-    let pc_mode = pc_fsr && matches!(console, Console::SeriesX);
     let (upscaler, changed) = upscaler_mode(
-        available.dlss || available.framegen || available.fsr_framegen || pc_mode || fsr_path,
+        available.dlss || available.framegen || available.fsr_framegen || pc_fsr || fsr_path,
         // The PC upscaler takes the title's upscalings as DLSS does, so the
         // Series X "no DLSS" refusal is not for it. Passing `available.dlss`
         // alone, as the combine did, left the title's FidelityFX path out
         // and no PC upscaler was ever made (DARNER_PC_FSR=1 run, 2026-11-29:
         // "upscaler available", then no context created). As AwkGrep256's c2717306 had it.
-        available.dlss || pc_mode,
+        available.dlss || pc_fsr,
         asked.series_s,
         asked.mode,
     );
@@ -637,6 +634,20 @@ pub fn run(
         },
         None => images,
     };
+    // A smaller streaming heap (`DARNER_TILE_HEAP_MB`, off without it), for a PC with little RAM.
+    let images = match heap_budget::tile_heap_asked().filter(|_| series_x) {
+        Some(mb) => match heap_budget::prepare_tile_heap(&mut prepared, mb) {
+            Ok(()) => {
+                println!("memory         streaming heap {mb} MiB (stock 6236 MiB)");
+                image_folder_with(&images, &format!("tileheap{mb}"))?
+            }
+            Err(e) => {
+                println!("memory         the streaming heap was not made smaller: {e:#}");
+                images
+            }
+        },
+        None => images,
+    };
     darner_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let image = darner_loader::load(&prepared, &images)?;
     // The program is mapped from the copy `load` wrote: the file's bytes
@@ -757,17 +768,17 @@ pub fn run(
     show(&exe_name, image.bind_imports(&interposed, policy)?);
     // Prompts follow the settings: keyboard keys when CONTROLS is KEYBOARD or
     // MOUSE AND KEYBOARD is on, PlayStation buttons when CONTROLS is DUALSENSE
-    // or DARNER_PROMPTS is playstation (or auto with a PlayStation pad
-    // connected at the start), the title's own Xbox pictures otherwise. (Keys
-    // used to be drawn unless DARNER_PROMPTS said otherwise, so players on a
-    // pad saw keys.)
+    // or DARNER_PROMPTS is playstation, or a PlayStation pad is connected at
+    // the start (unless DARNER_PROMPTS is xbox), the title's own Xbox
+    // pictures otherwise. (Keys used to be drawn unless DARNER_PROMPTS said
+    // otherwise, so players on a pad saw keys.)
     if execute && keyboard_selected() {
         redraw_prompts(&image, build, darner_game::prompts::Style::KeyCaps);
     } else if execute && playstation_selected() {
         redraw_prompts(&image, build, darner_game::prompts::Style::PlayStation);
     } else if execute {
         println!(
-            "prompts        gamepad pictures: CONTROLS is not KEYBOARD or DUALSENSE, MOUSE AND KEYBOARD is off and DARNER_PROMPTS is not playstation (or auto with a PlayStation pad connected)"
+            "prompts        gamepad pictures: CONTROLS is not KEYBOARD or DUALSENSE, MOUSE AND KEYBOARD is off, DARNER_PROMPTS is not playstation and no PlayStation pad is connected (or DARNER_PROMPTS is xbox)"
         );
     }
     // The known build's graphics heap, for `DARNER_HEAP_TWIN=1` (experimental,
@@ -885,6 +896,8 @@ pub fn run(
     }
     darner_loader::report_crashes();
     darner_loader::log_crashes_to(temp.with_file_name("crashes.log"));
+    // A driver's compiler that faults while making a pipeline: the crash names the pipeline.
+    darner_loader::note_at_crash(darner_hle::running_calls_at_crash);
     darner_hle::runtime::use_console_timers();
     // SAFETY: the title image is mapped and bound, and no title thread runs yet.
     unsafe { darner_hle::mousehook::install(image.base()) };
@@ -962,30 +975,52 @@ fn xbox_asked(prompts: Option<&str>) -> bool {
 /// Whether the settings ask for PlayStation prompts, when they do not ask
 /// for keyboard ones: CONTROLS is DUALSENSE (`DARNER_CONTROLS=dualsense`),
 /// or `DARNER_PROMPTS=playstation` (a PlayStation pad through a remapper,
-/// say), or `DARNER_PROMPTS=auto` with a PlayStation pad connected at the
+/// say), or, unless `DARNER_PROMPTS=xbox`, a PlayStation pad connected at the
 /// start (the title reads its icon movie once, so a pad connected later
-/// changes nothing until the next start).
+/// changes nothing until the next start). Finding the pad used to wait for
+/// `DARNER_PROMPTS=auto`, so a DualSense player who had not set it saw Xbox
+/// buttons.
 fn playstation_selected() -> bool {
     let prompts = std::env::var("DARNER_PROMPTS").ok();
-    playstation_selected_by(std::env::var("DARNER_CONTROLS").ok().as_deref(), prompts.as_deref())
-        || prompts.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("auto")) && {
+    match playstation_selected_by(std::env::var("DARNER_CONTROLS").ok().as_deref(), prompts.as_deref()) {
+        PadPrompts::PlayStation => true,
+        PadPrompts::Xbox => false,
+        PadPrompts::Find => {
             let found = darner_hle::modules::gameinput::playstation_pad_present();
             println!(
-                "prompts        DARNER_PROMPTS=auto: {}",
+                "prompts        {}",
                 if found { "a PlayStation pad is connected" } else { "no PlayStation pad connected" }
             );
             found
         }
+    }
 }
 
-fn playstation_selected_by(controls: Option<&str>, prompts: Option<&str>) -> bool {
-    controls.is_some_and(|c| c.eq_ignore_ascii_case("dualsense"))
+/// What the settings say of the pad prompts before any pad is looked for.
+#[derive(Debug, PartialEq, Eq)]
+enum PadPrompts {
+    PlayStation,
+    Xbox,
+    /// PlayStation buttons when a PlayStation pad is connected at the start.
+    Find,
+}
+
+fn playstation_selected_by(controls: Option<&str>, prompts: Option<&str>) -> PadPrompts {
+    let prompts = prompts.map(str::trim);
+    if controls.is_some_and(|c| c.eq_ignore_ascii_case("dualsense"))
         || prompts.is_some_and(|p| p.eq_ignore_ascii_case("playstation"))
+    {
+        PadPrompts::PlayStation
+    } else if prompts.is_some_and(|p| p.eq_ignore_ascii_case("xbox")) {
+        PadPrompts::Xbox
+    } else {
+        PadPrompts::Find
+    }
 }
 
 #[cfg(test)]
 mod prompt_choice_tests {
-    use super::{keyboard_selected_by, playstation_selected_by};
+    use super::{PadPrompts, keyboard_selected_by, playstation_selected_by};
 
     /// Keys only when keyboard is selected; a pad setting or nothing set gives the Xbox pictures.
     #[test]
@@ -1005,20 +1040,30 @@ mod prompt_choice_tests {
         assert!(super::xbox_asked(Some("Xbox")));
         assert!(!super::xbox_asked(Some("playstation")));
         assert!(!super::xbox_asked(None));
-        assert!(!playstation_selected_by(None, Some("xbox")));
+        assert_eq!(playstation_selected_by(None, Some("xbox")), PadPrompts::Xbox);
     }
 
     /// PlayStation buttons with CONTROLS DUALSENSE or DARNER_PROMPTS=playstation; the
     /// keyboard modes are asked first, so they still give keys.
     #[test]
     fn playstation_buttons_with_dualsense_or_when_asked() {
-        assert!(playstation_selected_by(Some("dualsense"), None));
-        assert!(playstation_selected_by(None, Some("playstation")));
-        assert!(playstation_selected_by(Some("gamepad"), Some("PlayStation")));
-        assert!(!playstation_selected_by(None, None));
-        assert!(!playstation_selected_by(Some("gamepad"), None));
-        assert!(!playstation_selected_by(None, Some("gamepad")));
-        assert!(!playstation_selected_by(Some("keyboard"), Some("keys")));
+        assert_eq!(playstation_selected_by(Some("dualsense"), None), PadPrompts::PlayStation);
+        assert_eq!(playstation_selected_by(None, Some("playstation")), PadPrompts::PlayStation);
+        assert_eq!(playstation_selected_by(Some("gamepad"), Some("PlayStation")), PadPrompts::PlayStation);
+        assert_eq!(playstation_selected_by(Some("dualsense"), Some("xbox")), PadPrompts::PlayStation);
+    }
+
+    /// With nothing set (or `auto`, or a value it does not know) the connected pad
+    /// decides; DARNER_PROMPTS=xbox keeps the title's pictures whatever is connected.
+    #[test]
+    fn the_connected_pad_decides_unless_xbox_is_asked() {
+        assert_eq!(playstation_selected_by(None, None), PadPrompts::Find);
+        assert_eq!(playstation_selected_by(Some("gamepad"), None), PadPrompts::Find);
+        assert_eq!(playstation_selected_by(None, Some("auto")), PadPrompts::Find);
+        assert_eq!(playstation_selected_by(None, Some("")), PadPrompts::Find);
+        assert_eq!(playstation_selected_by(Some("keyboard"), Some("keys")), PadPrompts::Find);
+        assert_eq!(playstation_selected_by(None, Some("xbox")), PadPrompts::Xbox);
+        assert_eq!(playstation_selected_by(Some("gamepad"), Some(" XBox ")), PadPrompts::Xbox);
     }
 }
 

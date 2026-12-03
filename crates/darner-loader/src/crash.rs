@@ -36,6 +36,16 @@ pub(crate) const MAX_FRAMES: usize = 40;
 static SAVE: std::sync::OnceLock<Vec<(usize, usize, std::path::PathBuf)>> =
     std::sync::OnceLock::new();
 
+/// A line the crash report adds after the stack, from a part of the program the loader
+/// does not know (the pipelines being made: a driver's compiler that faults while making
+/// one is named only by its offset otherwise).
+static NOTE: std::sync::OnceLock<fn() -> String> = std::sync::OnceLock::new();
+
+/// Sets [`NOTE`]'s source, once.
+pub fn note_at_crash(note: fn() -> String) {
+    let _ = NOTE.set(note);
+}
+
 /// Debugging aid: on a reported crash, also write each `[address, address
 /// + len)` (readable title memory, e.g. an engine table) to its file.
 #[cfg(feature = "diagnostics")]
@@ -605,6 +615,21 @@ fn instruction_bytes(at: usize) -> Option<String> {
     Some(hex.join(" "))
 }
 
+/// The 32 bytes before `at` and the 16 from it, as hex with `|` at `at`; each part read on its
+/// own, so a page that cannot be read leaves out only its part (`??`). `None` if neither reads.
+fn code_around(at: usize) -> Option<String> {
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+    let mut before = [0u8; 32];
+    let mut after = [0u8; 16];
+    let b = at.checked_sub(before.len()).is_some_and(|s| read_memory(s as u64, &mut before));
+    let a = read_memory(at as u64, &mut after);
+    if !a && !b {
+        return None;
+    }
+    let part = |ok: bool, bytes: &[u8]| if ok { hex(bytes) } else { "??".into() };
+    Some(format!("{} | {}", part(b, &before), part(a, &after)))
+}
+
 /// `buf.len()` bytes of this process from `at`, through the kernel, which
 /// refuses a page that cannot be read instead of faulting: whether all of
 /// them were read.
@@ -730,8 +755,16 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         context.R14,
         context.R15
     ));
+    // The code as it is in memory around the fault, to hold against the file's bytes at that
+    // offset: a code byte that differs (a bad cached image, RAM or disk) shows here alone.
+    if let Some(code) = code_around(at) {
+        line(format!("  code in memory around the fault: {code}"));
+    }
     for (i, pc) in unwind(*context).into_iter().enumerate() {
         line(format!("  #{i:<2} {}", locate(pc as usize)));
+    }
+    if let Some(note) = NOTE.get().map(|f| f()).filter(|n| !n.is_empty()) {
+        line(format!("  at the crash: {note}"));
     }
     if to_file {
         let said = title_output();
@@ -1713,6 +1746,17 @@ mod tests {
             emulate_as(EXCEPTION_ACCESS_VIOLATION, &clzero, 0, &mut xmm),
             None
         );
+    }
+
+    #[test]
+    fn code_around_shows_both_sides_of_the_fault() {
+        let code: Vec<u8> = (0u8..64).collect();
+        let at = code.as_ptr() as usize + 32;
+        let text = code_around(at).unwrap();
+        let (before, after) = text.split_once(" | ").unwrap();
+        assert!(before.starts_with("00 01 02") && before.ends_with("1f"), "{text}");
+        assert!(after.starts_with("20 21") && after.ends_with("2f"), "{text}");
+        assert_eq!(code_around(0), None);
     }
 
     #[test]

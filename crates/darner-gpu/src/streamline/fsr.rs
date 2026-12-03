@@ -492,10 +492,21 @@ fn active_provider(query: Query, context: &mut Context, id: u64, version: &[u8])
     unsafe { CStr::from_ptr(asked.name) }.to_bytes() == version
 }
 
-/// Whether the title's upscalings are to be noted for us: the DLLs are in and
-/// DLSS Frame Generation does not have the presents.
+/// Whether the title's upscalings are to be noted for us: the DLLs are in,
+/// DLSS Frame Generation does not have the presents, and the upscaling FSR 3
+/// needs is there ([`dlss_missing`]).
 pub(crate) fn noting() -> bool {
-    FFX.get().is_some() && !super::FG_READY.load(Acquire)
+    FFX.get().is_some() && !super::FG_READY.load(Acquire) && !dlss_missing()
+}
+
+/// FSR 3 frame generation (not FSR 4, which has AMD's own upscaler) with DLSS
+/// asked for but not started (NGX failed on the PC: "Missing NGX context"). The
+/// title's FidelityFX then gets the full output on a context made for 1080p,
+/// draws no world, and frame generation showed only the interface (a
+/// player's RTX 3080, 2026-12-03). Frame generation stays off; the plain upscaling
+/// keeps the picture (`darner_hle`'s fidelityfx).
+fn dlss_missing() -> bool {
+    !ml_requested() && !super::DLSS_READY.load(Acquire)
 }
 
 /// Whether the presents go through FidelityFX's swap chain (frame generation
@@ -523,6 +534,10 @@ pub(crate) fn swap_chain(
     let ffx = FFX.get()?;
     if super::FG_READY.load(Acquire) {
         tracing::info!("FSR 3 frame generation stays off: DLSS Frame Generation runs on this card");
+        return None;
+    }
+    if dlss_missing() {
+        tracing::warn!("FSR 3 frame generation stays off: DLSS did not start on this PC (it needs DLSS upscaling)");
         return None;
     }
     let ml = if ml_requested() {
