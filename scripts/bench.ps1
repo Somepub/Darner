@@ -103,6 +103,8 @@ param(
     # DLSS in place of the title's upscaling (`play --dlss`); off or quality
     # for the baseline. Needs NVIDIA's files (`darner get-dlss`) unless off.
     [ValidateSet('off', 'dlaa', 'quality', 'balanced', 'performance')][string]$Dlss = 'quality',
+    # Series X picture size; the F1 menu's saved choice still takes precedence.
+    [ValidateSet('1440', '1080to1440', '4k')][string]$Resolution = '1440',
     # DLSS frame generation: off (not even made ready: `--no-framegen-ready`),
     # ready (made ready, off: `play`'s own start), or 2 to 6 (frames shown for
     # each one rendered; the fps reported stay the rendered ones).
@@ -222,12 +224,13 @@ function Show-Compare([string[]]$dirs) {
         Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
     }
     $heads = ($metrics | ForEach-Object { $_.head }) -join ' | '
-    ('| run | setup | frame lines | ' + $heads + ' | p99 frame time ms | 1 % low fps | 0.1 % low fps | GPU busy % | VRAM MB (peak) | not translated | refused | crashes |')
-    ('|' + ('---|' * ($metrics.Count + 11)))
+    ('| run | setup | frame lines | ' + $heads + ' | displayed fps (DXGI) | p99 frame time ms | 1 % low fps | 0.1 % low fps | GPU busy % | VRAM MB (peak) | not translated | refused | crashes |')
+    ('|' + ('---|' * ($metrics.Count + 12)))
     foreach ($r in $runs) {
         $cells = ($metrics | ForEach-Object { Format-Number $r.median.($_.key) }) -join ' | '
-        $setup = if ($r.config) { 'RT ' + $r.config.ray_tracing + ', DLSS ' + $r.config.dlss + ', FG ' + $r.config.frame_generation } else { '-' }
-        ('| ' + $r.label + ' | ' + $setup + ' | ' + $r.lines + ' | ' + $cells + ' | ' + (Format-Number $r.p99_ms) + ' | ' +
+        $resolution = if ($r.effective.DARNER_MENU_RES) { $r.effective.DARNER_MENU_RES } elseif ($r.config.resolution) { $r.config.resolution } else { 'not recorded' }
+        $setup = if ($r.config) { 'RES ' + $resolution + ', RT ' + $r.config.ray_tracing + ', DLSS ' + $r.config.dlss + ', FG ' + $r.config.frame_generation } else { '-' }
+        ('| ' + $r.label + ' | ' + $setup + ' | ' + $r.lines + ' | ' + $cells + ' | ' + (Format-Number $r.smoothness.displayed_fps) + ' | ' + (Format-Number $r.p99_ms) + ' | ' +
             (Format-Number $r.low1_fps) + ' | ' + (Format-Number $r.low01_fps) + ' | ' + (Format-Number $r.load.gpu_pct) + ' | ' +
             (Format-Number $r.load.vram_mb) + ' (' + (Format-Number $r.load.vram_peak_mb) + ') | ' +
             $r.untranslated + ' | ' + $r.refused + ' | ' + $r.crashes + ' |')
@@ -235,6 +238,7 @@ function Show-Compare([string[]]$dirs) {
     ''
     'Medians of the 5-second frame lines in each run''s window; the ms columns are per frame; fps are frames the title renders.'
     'p99 frame time: the 99th percentile of every frame''s time in the window (frame log); 1 % low fps = 1000 / p99 ms.'
+    'Displayed fps is the rate of presents DXGI says reached scan-out; with tearing, a present may only have appeared in part of a scan.'
     'GPU busy % and VRAM: window means of nvidia-smi samples (a busy share says nothing about the limit by itself).'
     ''
     # The same runs band by band: fps of the median frame line in each.
@@ -517,6 +521,11 @@ function Write-Summary([string]$dir, [hashtable]$facts) {
             if ($null -ne $v -and $null -ne $n) { $v * $n }
         } | Measure-Object -Sum).Sum
         $displayWin = @($smoothWin | Where-Object { $_.f['display'] -eq 'dxgi' })
+        $displayed = Get-FieldSum $displayWin 'displayed'
+        $displaySeconds = Get-FieldSum $displayWin 'display_seconds'
+        $displayFps = if ($null -ne $displayed -and $displaySeconds -gt 0) {
+            [math]::Round($displayed / $displaySeconds, 1)
+        } else { $null }
         $start = if ($first) { $first } else { $smoothWin[0].at }
         $gaps = @(Get-Events $smoothWin $start | Sort-Object value -Descending | Select-Object -First 10 | ForEach-Object {
             [ordered]@{ s = $_.s; ms = $_.value; kind = $(if ($_.tag -eq 'p') { 'pause' } else { 'hitch' }) } })
@@ -527,6 +536,9 @@ function Write-Summary([string]$dir, [hashtable]$facts) {
             title_frames       = Get-FieldSum $smoothWin 'title_frames'
             repeated           = Get-FieldSum $smoothWin 'repeated'
             generated          = Get-FieldSum $smoothWin 'generated'
+            displayed_frames   = $displayed
+            displayed_seconds  = $displaySeconds
+            displayed_fps      = $displayFps
             pauses             = $pauses
             pauses_per_min     = Get-PerMinute $pauses $minutes
             hitches            = $hitches
@@ -626,7 +638,8 @@ function Write-Summary([string]$dir, [hashtable]$facts) {
     $md.Add('- switches: ' + $switchText)
     if ($facts.config) {
         $c = $facts.config
-        $md.Add('- setup: ray tracing ' + $c.ray_tracing + ', DLSS ' + $c.dlss + ', frame generation ' + $c.frame_generation +
+        $resolution = if ($facts.effective.DARNER_MENU_RES) { $facts.effective.DARNER_MENU_RES } elseif ($c.resolution) { $c.resolution } else { 'not recorded' }
+        $md.Add('- setup: resolution ' + $resolution + ', ray tracing ' + $c.ray_tracing + ', DLSS ' + $c.dlss + ', frame generation ' + $c.frame_generation +
             ', pipeline book ' + $c.pipeline_book + '; fps and frame times are frames the title renders (not generated ones)')
     }
     $md.Add('- world after ' + $summary.world_after_s + ' s; window ' + $summary.window + ': ' + $window.Count + ' frame lines')
@@ -656,7 +669,8 @@ function Write-Summary([string]$dir, [hashtable]$facts) {
             ' ms; ' + (Format-Number $smooth.presents) + ' presents (' + (Format-Number $smooth.title_frames) + ' title frames, ' +
             (Format-Number $smooth.repeated) + ' repeated, ' + (Format-Number $smooth.generated) + ' generated by the swap chain)')
         if ($smooth.display_lines) {
-            $md.Add('- on the screen (DXGI, ' + $smooth.display_lines + ' of ' + $smooth.lines + ' lines): longest ' +
+            $md.Add('- on the screen (DXGI): ' + (Format-Number $smooth.displayed_fps) + ' fps average, ' +
+                (Format-Number $smooth.displayed_frames) + ' presents shown; ' + $smooth.display_lines + ' of ' + $smooth.lines + ' lines, longest ' +
                 (Format-Number $smooth.display_longest_ms) + ' ms between new images, ' + (Format-Number $smooth.held_refreshes) +
                 ' refreshes held, ' + (Format-Number $smooth.dropped_presents) + ' presents dropped')
         } else {
@@ -814,11 +828,15 @@ if ($Route) {
     $routeHash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($playSet['DARNER_KEYS'])) | Select-Object -First 8 | ForEach-Object { $_.ToString('x2') })
 }
 foreach ($k in $Switches.Keys) { $playSet[$k] = [string]$Switches[$k] }
+$runResolution = if ($Switches.ContainsKey('DARNER_MENU_RES')) { [string]$Switches['DARNER_MENU_RES'] } else { $Resolution }
+if (@('1440', '1080to1440', '4k') -notcontains $runResolution) { throw ('-Resolution must be 1440, 1080to1440 or 4k; got ' + $runResolution) }
 $playArgs = @('play', "`"$Exe`"", '--dlss', $Dlss)
 if ($FrameGen -eq 'off') { $playArgs += '--no-framegen-ready' }
 elseif ($FrameGen -ne 'ready') { $playArgs += @('--framegen', $FrameGen) }
+$playArgs += @('--res', $runResolution)
 foreach ($k in $playSet.Keys) { $playArgs += @('--set', "`"$k=$($playSet[$k])`"") }
 $config = [ordered]@{
+    resolution      = $runResolution
     ray_tracing      = $(if ($RayTracing -eq 'default') { 'default (on)' } else { $RayTracing })
     dlss             = $Dlss
     frame_generation = $FrameGen
@@ -839,7 +857,7 @@ if (Test-Path -LiteralPath $menuFile) {
     $wantFg = if ($FrameGen -match '^[2-6]$') { $FrameGen } else { '0' }
     $clash = New-Object System.Collections.Generic.List[string]
     $expect = @{
-        DARNER_MENU_CONSOLE = 'series-x'; DARNER_MENU_RES = '1440'; DARNER_MENU_DLSS = $Dlss; DARNER_MENU_FPS = '1000'
+        DARNER_MENU_CONSOLE = 'series-x'; DARNER_MENU_RES = $runResolution; DARNER_MENU_DLSS = $Dlss; DARNER_MENU_FPS = '1000'
     }
     foreach ($k in $expect.Keys) {
         if ($saved.ContainsKey($k) -and $saved[$k] -ne $expect[$k]) { $clash.Add("$k=$($saved[$k]) (the run wants $($expect[$k]))") }

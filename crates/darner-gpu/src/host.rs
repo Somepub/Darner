@@ -10,6 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+pub(crate) use crate::address_hash::AddressHash;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -5348,6 +5349,60 @@ enum Step {
     Placed(place::Placed),
 }
 
+/// Move reusable list summaries to the recording threads. The source steps
+/// stay in order; the summaries only avoid rediscovering ranges and step
+/// classes. Off until a target-machine run measures it.
+fn list_summary() -> bool {
+    crate::asked_for!("DARNER_LIST_SUMMARY")
+}
+
+fn step_summary(step: &Step) -> crate::list_spans::Description {
+    use crate::list_spans::{BLOCKED, COPY_OR_RUN, Description, FILL, FrontTouch, GPU_WRITE, TEXTURE};
+    match step {
+        Step::Copy(..) => Description { flags: BLOCKED | COPY_OR_RUN, ..Default::default() },
+        Step::Fill(..) => Description { flags: BLOCKED | FILL, ..Default::default() },
+        Step::Refresh(shadow, from, len) => {
+            let key = std::sync::Arc::as_ptr(shadow) as usize;
+            let to = *from + *len;
+            Description {
+                refresh: Some((key, *from, to)),
+                front: Some(FrontTouch::Refresh(key, *from, to)),
+                ..Default::default()
+            }
+        }
+        Step::Run(_) => Description { flags: BLOCKED | COPY_OR_RUN, ..Default::default() },
+        Step::GpuWrite(shadow, ..) => Description {
+            flags: GPU_WRITE,
+            front: Some(FrontTouch::Write(std::sync::Arc::as_ptr(shadow) as usize)),
+            ..Default::default()
+        },
+        Step::Texture(_) => Description { flags: BLOCKED | TEXTURE, ..Default::default() },
+        Step::Plane(..) | Step::Placed(_) => Description { flags: BLOCKED, ..Default::default() },
+        Step::GpuOwned(..) | Step::Host(..) => Description::default(),
+    }
+}
+
+fn walk_steps<T, B>(
+    steps: &[T],
+    indices: Option<&[usize]>,
+    mut visit: impl FnMut(usize, &T) -> std::ops::ControlFlow<B>,
+) -> std::ops::ControlFlow<B> {
+    if let Some(indices) = indices {
+        for &i in indices {
+            if let std::ops::ControlFlow::Break(reason) = visit(i, &steps[i]) {
+                return std::ops::ControlFlow::Break(reason);
+            }
+        }
+    } else {
+        for (i, step) in steps.iter().enumerate() {
+            if let std::ops::ControlFlow::Break(reason) = visit(i, step) {
+                return std::ops::ControlFlow::Break(reason);
+            }
+        }
+    }
+    std::ops::ControlFlow::Continue(())
+}
+
 /// What a list does on the CPU when it is submitted: copies between host
 /// memory regions (title buffers, upload buffers and buffer copies), and
 /// the upload buffers its GPU commands read, kept until the list is reset.
@@ -5355,7 +5410,7 @@ enum Step {
 struct Deferred {
     framegen_camera: crate::streamline::fsr::camera::Recording,
     /// Destination, source, bytes.
-    copies: Vec<Step>,
+    copies: crate::list_spans::Steps<Step>,
     uploads: Vec<ID3D12Resource>,
     /// Copy sources from [`HostList::upload`]'s pool: the buffer, its size
     /// class, whether it is a shared buffer. Given back to the pool when the
@@ -5497,6 +5552,7 @@ impl Deferred {
         ALIVE[7].fetch_sub(self.upload_bytes, Ordering::Relaxed);
         // Trimmed, not just cleared: 1,100 lists each kept their largest
         // recording's tables, an estimated 300-500 MB of heap on 16 GB.
+        self.copies.trim_summary();
         self.copies.trim();
         self.uploads.trim();
         self.prelude_uploads.clear();
@@ -7167,7 +7223,14 @@ fn blocked_with(written: &[(usize, usize)], runs: &[&HostList], count: bool, fil
     let mut placed: Vec<(usize, usize)> = Vec::new();
     let forwards = place::forwards(written, runs);
     for (n, list) in runs.iter().enumerate() {
-        for (i, step) in list.deferred().copies.iter().enumerate() {
+        let mut deferred = list.deferred();
+        let (steps, indices) = if list_summary() {
+            let (steps, summary) = deferred.copies.summarize(step_summary);
+            (steps, Some(summary.blocked.as_slice()))
+        } else {
+            (&deferred.copies[..], None)
+        };
+        if let std::ops::ControlFlow::Break(reason) = walk_steps(steps, indices, |i, step| {
             match step {
                 &Step::Copy(dst, src, len) => {
                     if let Some(_read) = copy_blocked(written, dst, src, len) {
@@ -7181,7 +7244,7 @@ fn blocked_with(written: &[(usize, usize)], runs: &[&HostList], count: bool, fil
                             }
                         }
                             READ_KIND.with(|k| k.set(READ_BUFFER_COPY));
-                        return Some(WHY_READ);
+                        return std::ops::ControlFlow::Break(WHY_READ);
                     }
                 }
                 &Step::Fill(_, src, len, _) => {
@@ -7192,7 +7255,7 @@ fn blocked_with(written: &[(usize, usize)], runs: &[&HostList], count: bool, fil
                             blame("a fill of upload memory", written, src, len);
                         }
                             READ_KIND.with(|k| k.set(READ_FILL));
-                        return Some(WHY_READ);
+                        return std::ops::ControlFlow::Break(WHY_READ);
                     }
                 }
                 Step::Texture(staging) => {
@@ -7204,7 +7267,7 @@ fn blocked_with(written: &[(usize, usize)], runs: &[&HostList], count: bool, fil
                             blame("a texture", written, at, len);
                         }
                             READ_KIND.with(|k| k.set(READ_TEXTURE));
-                        return Some(WHY_READ);
+                        return std::ops::ControlFlow::Break(WHY_READ);
                     }
                 }
                 &Step::Plane((at, len), _) => {
@@ -7215,10 +7278,10 @@ fn blocked_with(written: &[(usize, usize)], runs: &[&HostList], count: bool, fil
                             blame("a movie plane", written, at, len);
                         }
                             READ_KIND.with(|k| k.set(READ_PLANE));
-                        return Some(WHY_READ);
+                        return std::ops::ControlFlow::Break(WHY_READ);
                     }
                 }
-                Step::Run(_) => return Some(WHY_RUN),
+                Step::Run(_) => return std::ops::ControlFlow::Break(WHY_RUN),
                 Step::Placed(p) => match p.waits(written) {
                     place::Waits::No => {}
                     place::Waits::ForReaders => placed.push((p.dst, p.dst + p.len)),
@@ -7229,11 +7292,14 @@ fn blocked_with(written: &[(usize, usize)], runs: &[&HostList], count: bool, fil
                             blame("a buffer copy at its place", written, p.src, p.len);
                         }
                             READ_KIND.with(|k| k.set(READ_COPY_PLACED));
-                        return Some(WHY_READ);
+                        return std::ops::ControlFlow::Break(WHY_READ);
                     }
                 },
                 Step::Refresh(..) | Step::GpuWrite(..) | Step::GpuOwned(..) | Step::Host(..) => {}
             }
+            std::ops::ControlFlow::Continue(())
+        }) {
+            return Some(reason);
         }
     }
     (!placed.is_empty() && place::read_by(runs, placed, &forwards)).then_some(WHY_READ)
@@ -7248,6 +7314,24 @@ fn stale_under_flights(runs: &[&HostList]) -> Vec<(std::sync::Arc<crate::shadow:
     stale_of(pending_refresh_spans(runs))
 }
 
+fn include_pending_refresh_span(
+    spans: &mut Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+    places: &mut ByCopy<usize>,
+    shadow: &std::sync::Arc<crate::shadow::Shadow>,
+    from: usize,
+    to: usize,
+) {
+    if !shadow.writes_pending() {
+        return;
+    }
+    let place = places.entry(std::sync::Arc::as_ptr(shadow) as usize).or_insert_with(|| {
+        spans.push((shadow.clone(), from, to));
+        spans.len() - 1
+    });
+    let span = &mut spans[*place];
+    (span.1, span.2) = (span.1.min(from), span.2.max(to));
+}
+
 fn pending_refresh_spans(runs: &[&HostList]) -> Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
     use std::sync::Arc;
     // Per copy, the span of what is refreshed (a flush brings that much
@@ -7258,17 +7342,26 @@ fn pending_refresh_spans(runs: &[&HostList]) -> Vec<(std::sync::Arc<crate::shado
     // if the last writer lands, `stale_of` finds no writes left to resolve.
     let mut places: ByCopy<usize> = ByCopy::default();
     for list in runs {
-        for step in &list.deferred().copies {
-            let Step::Refresh(shadow, address, len) = step else { continue };
-            if !shadow.writes_pending() {
-                continue;
+        let mut deferred = list.deferred();
+        let (steps, refreshes) = if list_summary() {
+            let (steps, summary) = deferred.copies.summarize(step_summary);
+            (steps, Some(summary.refreshes.as_slice()))
+        } else {
+            (&deferred.copies[..], None)
+        };
+        if let Some(refreshes) = refreshes {
+            for span in refreshes {
+                let Step::Refresh(shadow, ..) = &steps[span.step] else {
+                    unreachable!("refresh bound names another step")
+                };
+                include_pending_refresh_span(&mut spans, &mut places, shadow, span.from, span.to);
             }
-            let place = places.entry(Arc::as_ptr(shadow) as usize).or_insert_with(|| {
-                spans.push((shadow.clone(), *address, *address + *len));
-                spans.len() - 1
-            });
-            let s = &mut spans[*place];
-            (s.1, s.2) = (s.1.min(*address), s.2.max(*address + *len));
+        } else {
+            for step in steps {
+                if let Step::Refresh(shadow, address, len) = step {
+                    include_pending_refresh_span(&mut spans, &mut places, shadow, *address, *address + *len);
+                }
+            }
         }
     }
     spans
@@ -7378,7 +7471,15 @@ fn cut_waiting_on() -> bool {
 /// those give their shaders, write back or write when they are done, and it
 /// changes no title memory that they read ([`Step::Copy`], [`Step::Run`]).
 pub(crate) fn joinable<'a>(ahead: impl Iterator<Item = &'a HostList>, next: &[&HostList]) -> bool {
-    if next.iter().any(|l| l.deferred().copies.iter().any(|s| matches!(s, Step::Copy(..) | Step::Run(_)))) {
+    if next.iter().any(|l| {
+        let mut deferred = l.deferred();
+        if list_summary() {
+            let (_, summary) = deferred.copies.summarize(step_summary);
+            summary.has_copy_or_run
+        } else {
+            deferred.copies.iter().any(|s| matches!(s, Step::Copy(..) | Step::Run(_)))
+        }
+    }) {
         return false;
     }
     let ahead: Vec<&HostList> = ahead.collect();
@@ -8034,13 +8135,21 @@ mod beside {
         }
         let mut steps = Vec::new();
         for list in runs {
-            for (i, step) in list.deferred().copies.iter().enumerate() {
+            let mut deferred = list.deferred();
+            let (recorded, indices) = if list_summary() {
+                let (recorded, summary) = deferred.copies.summarize(step_summary);
+                (recorded, Some(summary.fills.as_slice()))
+            } else {
+                (&deferred.copies[..], None)
+            };
+            let _ = walk_steps(recorded, indices, |i, step| {
                 if let &Step::Fill(_, src, len, _) = step
                     && read_blocked(&line.written, src, len)
                 {
                     steps.push((std::ptr::from_ref::<HostList>(list) as usize, i));
                 }
-            }
+                std::ops::ControlFlow::<()>::Continue(())
+            });
         }
         drop(line);
         steps.sort_unstable();
@@ -8059,13 +8168,21 @@ mod beside {
         };
         let mut fills = Vec::with_capacity(steps.len());
         for list in runs {
-            for (i, step) in list.deferred().copies.iter().enumerate() {
+            let mut deferred = list.deferred();
+            let (recorded, indices) = if list_summary() {
+                let (recorded, summary) = deferred.copies.summarize(step_summary);
+                (recorded, Some(summary.fills.as_slice()))
+            } else {
+                (&deferred.copies[..], None)
+            };
+            let _ = walk_steps(recorded, indices, |i, step| {
                 if let &Step::Fill(dst, src, len, _) = step
                     && has(steps, list, i)
                 {
                     fills.push((dst, src, len));
                 }
-            }
+                std::ops::ControlFlow::<()>::Continue(())
+            });
         }
         let value = beside.sent.fetch_add(1, Ordering::Relaxed) + 1;
         let jobs = beside.jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -8751,11 +8868,18 @@ fn declared_writes(runs: &[&HostList]) -> Vec<Declared> {
     let mut back: Vec<Declared> = Vec::new();
     let mut scratch = SPARE_DECLARED.take().unwrap_or_default();
     for list in runs {
-        for step in &list.deferred().copies {
+        let mut deferred = list.deferred();
+        let (steps, indices) = if list_summary() {
+            let (steps, summary) = deferred.copies.summarize(step_summary);
+            (steps, Some(summary.gpu_writes.as_slice()))
+        } else {
+            (&deferred.copies[..], None)
+        };
+        let _ = walk_steps(steps, indices, |_, step| {
             if let Step::GpuWrite(shadow, address, len) = step {
                 let key = std::sync::Arc::as_ptr(shadow) as usize;
                 if !scratch.seen.insert((key, *address, *len)) {
-                    continue;
+                    return std::ops::ControlFlow::<()>::Continue(());
                 }
                 let i = *scratch.places.entry(key).or_insert_with(|| {
                     back.push((shadow.clone(), Vec::new()));
@@ -8763,7 +8887,8 @@ fn declared_writes(runs: &[&HostList]) -> Vec<Declared> {
                 });
                 back[i].1.push((*address, *address + *len));
             }
-        }
+            std::ops::ControlFlow::<()>::Continue(())
+        });
     }
     scratch.places.clear();
     scratch.seen.clear();
@@ -12960,6 +13085,9 @@ impl HostList {
                 "a host command list did not close ({e}): a command recorded into it was invalid"
             ));
         }
+        if list_summary() {
+            let _ = self.deferred().copies.summarize(step_summary);
+        }
     }
 
     /// A list D3D12 refused to close (one invalid command in it: 0x80070057,
@@ -15379,33 +15507,6 @@ fn next_epoch() -> u64 {
 /// A table by a copy's address.
 pub(crate) type ByCopy<T> = std::collections::HashMap<usize, T, std::hash::BuildHasherDefault<AddressHash>>;
 
-/// A hash for addresses of ours: the bits that tell them apart, spread. The
-/// tables it serves are asked 40,000 times a frame, and hold no one's keys
-/// but our own.
-#[derive(Default)]
-pub(crate) struct AddressHash(u64);
-
-impl std::hash::Hasher for AddressHash {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.write_usize(usize::from(b));
-        }
-    }
-    fn write_usize(&mut self, n: usize) {
-        let h = (self.0.rotate_left(5) ^ n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        self.0 = h ^ (h >> 32);
-    }
-    fn write_u64(&mut self, n: u64) {
-        self.write_usize(n as usize);
-    }
-    fn write_u32(&mut self, n: u32) {
-        self.write_usize(n as usize);
-    }
-}
-
 /// Since the last frame-rate line, of the flushes among the steps with more
 /// than a few refreshes ([`flush_sift`]): nanoseconds sifting out those
 /// known to copy nothing, asking the write watch ahead, and the threads'
@@ -16255,29 +16356,41 @@ impl Batch {
         // (Most come several times on end.)
         let mut last = (0, 0);
         for list in runs {
-            for step in &list.deferred().copies {
+            let mut deferred = list.deferred();
+            if list_summary() {
+                let (steps, summary) = deferred.copies.summarize(step_summary);
+                for span in &summary.refreshes {
+                    let Step::Refresh(shadow, ..) = &steps[span.step] else { unreachable!("refresh bound names another step") };
+                    self.copy_span(shadow, span.from, span.to, &mut last);
+                }
+                continue;
+            }
+            for step in &deferred.copies {
                 let Step::Refresh(shadow, address, len) = step else {
                     continue;
                 };
-                let (from, to) = (*address, *address + *len);
-                let key = std::sync::Arc::as_ptr(shadow) as usize;
-                let at = if last.0 == key && key != 0 {
-                    last.1
-                } else {
-                    match self.spans_at.entry(key) {
-                        std::collections::hash_map::Entry::Occupied(at) => *at.get(),
-                        std::collections::hash_map::Entry::Vacant(place) => {
-                            place.insert(self.spans.len());
-                            self.spans.push((shadow.clone(), from, to));
-                            self.spans.len() - 1
-                        }
-                    }
-                };
-                last = (key, at);
-                let span = &mut self.spans[at];
-                (span.1, span.2) = (span.1.min(from), span.2.max(to));
+                self.copy_span(shadow, *address, *address + *len, &mut last);
             }
         }
+    }
+
+    fn copy_span(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>, from: usize, to: usize, last: &mut (usize, usize)) {
+        let key = std::sync::Arc::as_ptr(shadow) as usize;
+        let at = if last.0 == key && key != 0 {
+            last.1
+        } else {
+            match self.spans_at.entry(key) {
+                std::collections::hash_map::Entry::Occupied(at) => *at.get(),
+                std::collections::hash_map::Entry::Vacant(place) => {
+                    place.insert(self.spans.len());
+                    self.spans.push((shadow.clone(), from, to));
+                    self.spans.len() - 1
+                }
+            }
+        };
+        *last = (key, at);
+        let span = &mut self.spans[at];
+        (span.1, span.2) = (span.1.min(from), span.2.max(to));
     }
 
     /// [`stale_under_flights`] of the submission's refreshes, from
@@ -16458,7 +16571,24 @@ impl Batch {
             if parts.contains(&n) {
                 self.touches.push(Touch::Part);
             }
-            for step in &list.deferred().copies {
+            let mut deferred = list.deferred();
+            if list_summary() {
+                let (steps, summary) = deferred.copies.summarize(step_summary);
+                self.touches.extend(summary.front.iter().map(|touch| match *touch {
+                    crate::list_spans::FrontTouch::Refresh(copy, from, to) => Touch::Refresh(copy, from, to),
+                    crate::list_spans::FrontTouch::Write(copy) => Touch::Write(copy),
+                }));
+                if wide_textures() {
+                    for &i in &summary.textures {
+                        let Step::Texture(staging) = &steps[i] else { unreachable!("texture index names another step") };
+                        if self.texture_due_staging(staging) {
+                            due.push(staging.clone());
+                        }
+                    }
+                }
+                continue;
+            }
+            for step in &deferred.copies {
                 match step {
                     Step::Refresh(shadow, at, len) => {
                         self.touches.push(Touch::Refresh(std::sync::Arc::as_ptr(shadow) as usize, *at, *at + *len));

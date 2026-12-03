@@ -26,6 +26,10 @@
 //! chain's, so they count generated frames too; where DXGI does not answer
 //! (composed windows on some drivers, the first present after a change) the
 //! line says `display=none`.
+//! The line also counts presents that reached scan-out and gives their rate
+//! over the counter time between those samples. With tearing, a present may
+//! have appeared only in part of a scan; without tearing, presents DXGI says
+//! were replaced before display are excluded.
 //!
 //! Title frames and presented frames: `presents` are our calls of Present,
 //! `title_frames` those that showed a title frame not shown before,
@@ -34,6 +38,9 @@
 //! own presents beyond ours (`GetLastPresentCount`, which through
 //! Streamline's proxy includes DLSS Frame Generation's frames; FSR 3
 //! interpolation makes its frames on its own thread, so this is a floor).
+//! The one-second line includes the rate and p99 interval for distinct title
+//! frames, separately from displayed-frame statistics. This also works in
+//! release builds when the player opts into `DARNER_SMOOTHNESS=1`.
 //!
 //! With the present handed elsewhere (`DARNER_PRESENT_QUEUE=1` or
 //! `DARNER_PRESENT_ASIDE=1`) the stamp is the hand-off, not the call of
@@ -96,6 +103,7 @@ pub(super) struct Smoothness {
     since: Option<Instant>,
     last: Option<Instant>,
     last_frame: Option<u64>,
+    last_title: Option<Instant>,
     last_gap: Option<f32>,
     recent: VecDeque<f32>,
     last_count: Option<u32>,
@@ -107,6 +115,8 @@ pub(super) struct Smoothness {
 struct Window {
     presents: u32,
     title_frames: u32,
+    /// Intervals between distinct title frames in this window.
+    title_gaps: Vec<f32>,
     repeated: u32,
     /// Each gap (ms) and when it ended (s since the first present).
     gaps: Vec<(f32, f64)>,
@@ -116,6 +126,8 @@ struct Window {
     counts: Option<(u32, u32)>,
     display: bool,
     updates: u32,
+    /// Presents DXGI says reached the screen in this window.
+    displayed: u32,
     held: u32,
     dropped: u32,
     display_longest: f64,
@@ -132,6 +144,7 @@ impl Smoothness {
             since: None,
             last: None,
             last_frame: None,
+            last_title: None,
             last_gap: None,
             recent: VecDeque::with_capacity(RECENT),
             last_count: None,
@@ -153,6 +166,9 @@ impl Smoothness {
             w.repeated += 1;
         } else {
             w.title_frames += 1;
+            if let Some(last) = self.last_title.replace(at) {
+                w.title_gaps.push(at.saturating_duration_since(last).as_secs_f32() * 1000.0);
+            }
         }
         self.last_frame = Some(frame);
         if let Some(last) = self.last.replace(at) {
@@ -184,25 +200,27 @@ impl Smoothness {
                 if presents > 0 && presents < 1 << 20 && advanced < 1 << 20 {
                     w.updates += 1;
                     w.held += advanced.saturating_sub(presents);
-                    if !tearing {
-                        w.dropped += presents.saturating_sub(advanced);
-                    }
+                    let dropped = if tearing { 0 } else { presents.saturating_sub(advanced) };
+                    w.dropped += dropped;
+                    w.displayed += presents.saturating_sub(dropped);
                     w.display_longest = w.display_longest.max(f64::from(advanced));
                 }
             }
             self.last_shown = Some(s);
         }
-        if at.saturating_duration_since(since).as_secs_f64() < 1.0 {
+        let window_seconds = at.saturating_duration_since(since).as_secs_f64();
+        if window_seconds < 1.0 {
             return None;
         }
         self.since = Some(at);
         let w = std::mem::take(&mut self.w);
         let t = at.saturating_duration_since(first).as_secs_f64();
-        Some(self.line(t, w))
+        Some(self.line(t, window_seconds, w))
     }
 
-    fn line(&self, t: f64, w: Window) -> String {
+    fn line(&self, t: f64, window_seconds: f64, w: Window) -> String {
         let median = median(&self.recent);
+        let title_p99 = percentile(&w.title_gaps, 0.99).map_or_else(|| "-".to_owned(), |ms| format!("{ms:.1}"));
         let mut hitches = 0;
         let mut pauses = 0;
         let mut longest = 0.0f32;
@@ -223,21 +241,29 @@ impl Smoothness {
             .map_or_else(|| "-".to_owned(), |(from, to)| (i64::from(to.wrapping_sub(from)) - i64::from(w.presents.saturating_sub(1))).max(0).to_string());
         let display = if w.display && w.refreshes > 0 {
             let period = w.ticks as f64 / self.qpc_hz * 1000.0 / f64::from(w.refreshes);
+            let (seconds, fps) = if w.ticks > 0 {
+                let seconds = w.ticks as f64 / self.qpc_hz;
+                (format!("{seconds:.3}"), format!("{:.1}", f64::from(w.displayed) / seconds))
+            } else {
+                ("-".to_owned(), "-".to_owned())
+            };
             format!(
-                "display=dxgi updates={} display_longest_ms={:.1} held={} dropped={} refresh_ms={period:.2}",
+                "display=dxgi updates={} displayed={} display_seconds={seconds} display_fps={fps} display_longest_ms={:.1} held={} dropped={} refresh_ms={period:.2}",
                 w.updates,
+                w.displayed,
                 w.display_longest * period,
                 w.held,
                 w.dropped
             )
         } else {
-            "display=none updates=- display_longest_ms=- held=- dropped=- refresh_ms=-".to_owned()
+            "display=none updates=- displayed=- display_seconds=- display_fps=- display_longest_ms=- held=- dropped=- refresh_ms=-".to_owned()
         };
         format!(
-            "smoothness: t={t:.3} presents={} title_frames={} repeated={} generated={generated} median_ms={median:.1} \
+            "smoothness: t={t:.3} presents={} title_frames={} title_fps={:.1} title_p99_ms={title_p99} repeated={} generated={generated} median_ms={median:.1} \
              longest_ms={longest:.1} hitches={hitches} pauses={pauses} var_ms={variability:.2} {display} events={}",
             w.presents,
             w.title_frames,
+            f64::from(w.title_frames) / window_seconds,
             w.repeated,
             if events.is_empty() { "-".to_owned() } else { events.join(",") }
         )
@@ -251,6 +277,16 @@ fn median(values: &VecDeque<f32>) -> f32 {
     let mut sorted: Vec<f32> = values.iter().copied().collect();
     sorted.sort_unstable_by(f32::total_cmp);
     sorted[sorted.len() / 2]
+}
+
+fn percentile(values: &[f32], fraction: f64) -> Option<f32> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable_by(f32::total_cmp);
+    let rank = (sorted.len() as f64 * fraction).ceil() as usize;
+    Some(sorted[rank.saturating_sub(1).min(sorted.len() - 1)])
 }
 
 #[cfg(test)]
@@ -363,6 +399,7 @@ mod tests {
         assert_eq!(field(&line, "display"), "dxgi");
         // 19 samples of 2 presents in 1 refresh, then those of 1 in 3.
         assert_eq!(field(&line, "dropped"), "19");
+        assert_eq!(field(&line, "displayed"), "63");
         let refresh_ms: f64 = field(&line, "refresh_ms").parse().unwrap();
         assert!((refresh_ms - 16.67).abs() < 0.05, "{refresh_ms}");
         let longest: f64 = field(&line, "display_longest_ms").parse().unwrap();
@@ -370,5 +407,29 @@ mod tests {
         assert!(field(&line, "held").parse::<u32>().unwrap() >= 2);
         // The swap chain counted two presents for each of ours at first.
         assert!(field(&line, "generated").parse::<u32>().unwrap() >= 19);
+    }
+
+    #[test]
+    fn display_fps_counts_new_images_over_dxgi_counter_time() {
+        let hz = 1_000_000i64;
+        let mut s = Smoothness::new(hz);
+        let start = Instant::now();
+        let mut line = None;
+        for i in 0..70u32 {
+            let frame = i + 1;
+            let refresh = 100 + frame;
+            let shown = Shown {
+                present: frame,
+                present_refresh: refresh,
+                sync_refresh: refresh,
+                sync_qpc: i64::from(refresh) * hz / 60,
+            };
+            let at = start + Duration::from_secs_f64(f64::from(frame) / 60.0);
+            line = line.or(s.present(at, u64::from(frame), Some(frame), Some(shown), false));
+        }
+        let line = line.unwrap();
+        assert_eq!(field(&line, "displayed"), "60");
+        assert_eq!(field(&line, "display_seconds"), "1.000");
+        assert_eq!(field(&line, "display_fps"), "60.0");
     }
 }
