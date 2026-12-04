@@ -427,6 +427,33 @@ if ($LASTEXITCODE -ne 0 -or -not $defaults) { throw "$darner play-defaults gave 
 foreach ($line in $defaults) {
     if ("$line" -match '^(DARNER_[A-Z0-9_]+)=(.*)$' -and -not $asked.ContainsKey($Matches[1])) { $settings[$Matches[1]] = $Matches[2] }
 }
+# Adaptive picks use the same Rust hardware and memory checks as darner play, only when F1 or -More opts in.
+if ($settings.DARNER_AUTO_SWITCHES -eq '1') {
+    $adaptiveFrameGen = 0
+    [void][int]::TryParse([string]$settings.DARNER_FRAMEGEN_X, [ref]$adaptiveFrameGen)
+    $adaptiveArgs = @('play-defaults', '--adaptive', '--framegen-x', [string]$adaptiveFrameGen)
+    $originalAdapter = [Environment]::GetEnvironmentVariable('DARNER_ADAPTER', 'Process')
+    $setAdapterForAdaptive = $settings.ContainsKey('DARNER_ADAPTER')
+    try {
+        if ($setAdapterForAdaptive) { $env:DARNER_ADAPTER = $settings.DARNER_ADAPTER }
+        $adaptive = & $darner @adaptiveArgs 2>$null
+        if ($LASTEXITCODE -ne 0) { throw "$darner play-defaults --adaptive failed; rebuild darner.exe" }
+    } finally {
+        if ($setAdapterForAdaptive) {
+            if ($null -eq $originalAdapter) { Remove-Item Env:DARNER_ADAPTER -ErrorAction SilentlyContinue }
+            else { $env:DARNER_ADAPTER = $originalAdapter }
+        }
+    }
+    foreach ($line in $adaptive) {
+        if ("$line" -match '^(DARNER_[A-Z0-9_]+)=(.*)$') {
+            $key = $Matches[1]
+            if (-not $asked.ContainsKey($key)) {
+                if ($key -eq 'DARNER_TEXTURE_ROOM_PERCENT') { $settings.Remove('DARNER_FRAMEGEN_ROOM_RESERVE') }
+                $settings[$key] = $Matches[2]
+            }
+        }
+    }
+}
 $settings.DARNER_MENU_EXE = $Exe
 # The optional ReShade host has its own application directory. DXGI and its
 # add-ons are discovered next to that executable, including at process start.

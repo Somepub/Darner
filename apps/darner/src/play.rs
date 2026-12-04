@@ -594,6 +594,15 @@ pub(crate) fn print_defaults() {
     }
 }
 
+/// The hardware-dependent switches for one start, in the same machine-readable form as
+/// [`print_defaults`]. The script launcher requests these only when `DARNER_AUTO_SWITCHES=1`.
+pub(crate) fn print_adaptive(framegen_x: u32) {
+    let hw = darner_hle::rig::detect_in_game();
+    for (name, value, _) in darner_hle::rig::per_start(&hw, framegen_x) {
+        println!("{name}={value}");
+    }
+}
+
 pub(crate) fn explain_preload() {
     println!();
     for key in [

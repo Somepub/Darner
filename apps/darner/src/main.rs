@@ -484,7 +484,14 @@ enum Command {
     /// starts the game with before its options, the F1 menu's choices and `-More` (#205).
     #[cfg(windows)]
     #[command(hide = true)]
-    PlayDefaults,
+    PlayDefaults {
+        /// Print hardware-dependent switches for this start instead of the regular defaults.
+        #[arg(long, hide = true, requires = "framegen_x")]
+        adaptive: bool,
+        /// The frame-generation factor this start will use (0 when off).
+        #[arg(long, hide = true, requires = "adaptive")]
+        framegen_x: Option<u32>,
+    },
     /// Print whether the card the game runs on runs DXR 1.1, as hardware ray tracing needs
     /// (`play` asks it in a process of its own, as for the shader model).
     #[cfg(windows)]
@@ -851,8 +858,12 @@ fn main() -> Result<()> {
             Ok(())
         }
         #[cfg(windows)]
-        Command::PlayDefaults => {
-            play::print_defaults();
+        Command::PlayDefaults { adaptive, framegen_x } => {
+            if adaptive {
+                play::print_adaptive(framegen_x.unwrap_or(0));
+            } else {
+                play::print_defaults();
+            }
             Ok(())
         }
         #[cfg(windows)]
