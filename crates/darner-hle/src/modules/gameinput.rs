@@ -3917,6 +3917,17 @@ mod host {
                 focused.is_some(),
                 in_menu,
             );
+            if super::CAPTURED.load(Ordering::Relaxed) != (want && super::native_mouse_enabled()) {
+                // Why the capture changes (#189: released at random until a click, no reason logged).
+                tracing::info!(
+                    want,
+                    window_focused = focused.is_some(),
+                    in_menu,
+                    map_active,
+                    user_wants = super::USER_WANT_CAPTURE.load(Ordering::Relaxed),
+                    "native mouse capture changes"
+                );
+            }
             super::apply_effective_capture(focused.unwrap_or(std::ptr::null_mut()), want, false);
             let seat = crate::mousehook::vehicle_seat();
             let wheel_active = crate::mousehook::is_radial_wheel_active();

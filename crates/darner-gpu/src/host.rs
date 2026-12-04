@@ -19057,6 +19057,13 @@ mod swap_buffers_tests {
     }
 }
 
+/// Where to draw the planes and, when composing, which format to write.
+#[derive(Default)]
+pub(crate) struct PresentComposition {
+    pub(crate) placement: [crate::compose::Placement; 2],
+    pub(crate) output_format: Option<DXGI_FORMAT>,
+}
+
 /// The swap chain and whether making or resizing it may be tried now: a
 /// desktop can become presentable again, and DXGI calls during an outage
 /// are throttled to one a second.
@@ -20197,22 +20204,24 @@ impl Host {
         frame: u64,
         video: bool,
     ) -> Option<bool> {
-        self.present_placed(texture, state, overlay, [crate::compose::Placement::WHOLE; 2], frame, video)
+        self.present_placed(texture, state, overlay, PresentComposition::default(), frame, video)
     }
 
     /// [`Host::present_planes`] with each plane's source rectangle and place
     /// on the screen (`placement`: the base plane's, the overlay's). A base
     /// plane shown whole with no overlay is copied as it is; anything else
-    /// is drawn by the composer.
+    /// is drawn by the composer. With an explicit output format, a present
+    /// that cannot be composed returns None.
     pub(crate) fn present_placed(
         &self,
         texture: &ID3D12Resource,
         state: u32,
         overlay: Option<(&ID3D12Resource, u32)>,
-        placement: [crate::compose::Placement; 2],
+        composition: PresentComposition,
         frame: u64,
         video: bool,
     ) -> Option<bool> {
+        let PresentComposition { placement, output_format } = composition;
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
         let base_view = crate::compose::view(&desc);
@@ -20238,7 +20247,10 @@ impl Host {
         // 8-bit back buffer under a 10-bit or float scene bands its gradients.
         // A scene the swap chain cannot take as it is (R9G9B9E5) still composes,
         // into half floats.
-        let format = swap_format(desc.Format)
+        if output_format.is_some() && planes.is_none() {
+            return None;
+        }
+        let format = output_format.or_else(|| swap_format(desc.Format))
             .or((planes.is_some() || single.is_some()).then_some(DXGI_FORMAT_R16G16B16A16_FLOAT));
         let Some(format) = format else {
             tracing::warn!(format = desc.Format.0, "cannot present this format");
@@ -20263,6 +20275,12 @@ impl Host {
             };
         }
         let state_u32 = state;
+        let show_base_only = || {
+            if output_format.is_some() {
+                return None;
+            }
+            self.present_planes(texture, state_u32, None, frame, video)
+        };
         let p = presenter.as_mut()?;
         // The present held back for an even pace ([`pace`]) is shown first:
         // this frame's copy goes into the back buffer after it.
@@ -20277,7 +20295,7 @@ impl Host {
             let made = if composer_aside_on() {
                 let Some(made) = composer_aside(format) else {
                     drop(presentation);
-                    return self.present_planes(texture, state_u32, None, frame, video);
+                    return show_base_only();
                 };
                 made
             } else {
@@ -20286,10 +20304,10 @@ impl Host {
             match made {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
-                    tracing::warn!(error = %e, "two-plane composer not made; showing base plane only");
+                    tracing::warn!(error = %e, fallback = output_format.is_none(), "two-plane composer not made");
                     // The mutex goes back first: the fallback present locks it again.
                     drop(presentation);
-                    return self.present_planes(texture, state_u32, None, frame, video);
+                    return show_base_only();
                 }
             }
         }
@@ -20335,10 +20353,10 @@ impl Host {
             match crate::compose::Composer::new(self, format) {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
-                    tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");
+                    tracing::warn!(error = %e, fallback = output_format.is_none(), "two-plane composer not made after resize");
                     // The mutex goes back first: the fallback present locks it again.
                     drop(presentation);
-                    return self.present_planes(texture, state_u32, None, frame, video);
+                    return show_base_only();
                 }
             }
         }
@@ -20436,8 +20454,8 @@ impl Host {
                         drop(back);
                         // The mutex goes back first: the fallback present locks it again.
                         drop(presentation);
-                        tracing::warn!(%err, "could not record display composite; presenting the base plane");
-                        return self.present_planes(texture, state_u32, None, frame, video);
+                        tracing::warn!(%err, fallback = output_format.is_none(), "could not record display composite");
+                        return show_base_only();
                     }
                     // Once for two planes, once for one plane placed.
                     static ONCE: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(false) }; 2];

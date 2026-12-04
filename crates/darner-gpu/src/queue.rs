@@ -1661,7 +1661,8 @@ fn show_planes(
         return;
     }
     crate::host::set_plane_color_space(what.color_space);
-    let shown = host.present_placed(texture, state, overlay, what.placement, what.frame, what.video);
+    let composition = crate::host::PresentComposition { placement: what.placement, ..Default::default() };
+    let shown = host.present_placed(texture, state, overlay, composition, what.frame, what.video);
     #[cfg(feature = "diagnostics")]
     blinks(what.frame, what.resource as This, state, shown);
     #[cfg(not(feature = "diagnostics"))]
