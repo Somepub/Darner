@@ -624,6 +624,8 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_LIST_SUMMARY", label: "menu.setting.list_summary", values: UNSET_ON, live: false },
     // Dynamic slots belong only to their unsubmitted list; skip their staging copy (off until tested).
     Item { var: "DARNER_DIRECT_DYNAMIC_CBV", label: "menu.setting.direct_dynamic_cbv", values: UNSET_ON, live: false },
+    // Keep small list scratch chunks in CPU-mapped card memory; the experiment stays off until measured here.
+    Item { var: "DARNER_SCRATCH_CARD", label: "menu.setting.scratch_card", values: &[("", "menu.value.off"), ("1", "menu.option.scratch_card.nvidia"), ("force", "menu.option.scratch_card.force")], live: false },
     // Ask ahead for queued submissions' write-watch pages on a helper thread.
     Item { var: "DARNER_ASK_LINE", label: "menu.setting.ask_line", values: UNSET_ON, live: false },
     // Find dirty pages without resetting them in the caller; a helper resets behind it.

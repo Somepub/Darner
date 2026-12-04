@@ -4515,9 +4515,10 @@ static SPARE_CARD_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 /// Whether pooled [`HostList`] scratch chunks (`<= SCRATCH_CHUNK`, write-only
 /// on CPU, read repeatedly by shaders) use CPU-mapped card memory
 /// (`D3D12_HEAP_TYPE_GPU_UPLOAD`, resizable BAR; idea from upstream PR #4332
-/// by mstrmoos). On by default on discrete NVIDIA GPUs with resizable BAR and
-/// at least 12 GiB DXGI VRAM budget; set `DARNER_SCRATCH_CARD=0` to disable
-/// or `=1` to force on any resizable-BAR adapter.
+/// by mstrmoos). Off by default: `DARNER_SCRATCH_CARD=1` enables it only on
+/// discrete NVIDIA adapters with mapped card memory and at least 12 GiB of
+/// video-memory budget; `=force` enables it on any adapter with mapped card
+/// memory.
 pub(crate) fn scratch_card(host: &Host) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
