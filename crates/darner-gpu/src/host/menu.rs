@@ -619,6 +619,9 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_ASK_LINE", label: "menu.setting.ask_line", values: UNSET_ON, live: false },
     // Let darner play choose shader workers and frame-generation memory headroom at each start.
     Item { var: "DARNER_AUTO_SWITCHES", label: "menu.setting.auto_switches", values: UNSET_ON, live: false },
+    // The slow-core spread measured faster only with the title's processor numbers mapped fast-first.
+    Item { var: "DARNER_TITLE_AFFINITY", label: "menu.setting.title_affinity", values: &[("fast", "menu.option.title_affinity.fast"), ("free", "menu.option.title_affinity.free"), ("keep", "menu.option.title_affinity.keep")], live: false },
+    Item { var: "DARNER_TITLE_SLOW_SPREAD", label: "menu.setting.title_slow_spread", values: UNSET_ON, live: false },
     // TOOLS: where our files are kept (`folder_choices`).
     Item { var: HOME_ROW, label: "menu.setting.data_folder", values: &[("", "menu.option.data_folder.default")], live: false },
     Item { var: CACHE_ROW, label: "menu.setting.shader_cache_folder", values: &[("", "menu.option.shader_cache_folder.default")], live: false },
@@ -1023,6 +1026,16 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "menu.setting.auto_switches.help.1",
             "menu.setting.auto_switches.help.2",
             "menu.setting.auto_switches.help.3",
+        ],
+        "DARNER_TITLE_AFFINITY" => [
+            "menu.setting.title_affinity.help.1",
+            "menu.setting.title_affinity.help.2",
+            "menu.setting.title_affinity.help.3",
+        ],
+        "DARNER_TITLE_SLOW_SPREAD" => [
+            "menu.setting.title_slow_spread.help.1",
+            "menu.setting.title_slow_spread.help.2",
+            "menu.setting.title_slow_spread.help.3",
         ],
         MFG => ABOUT_MFG,
         FORCE_MFG => ABOUT_FORCE_MFG,

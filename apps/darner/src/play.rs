@@ -349,6 +349,8 @@ const KEPT: &[&str] = &[
     darner_core::i18n::LANGUAGE,
     "DARNER_KEEP_OLD_SHADERS",
     "DARNER_ADAPTER",
+    "DARNER_TITLE_AFFINITY",
+    "DARNER_TITLE_SLOW_SPREAD",
     "DARNER_CONFIG",
     "DARNER_GAME_DIR",
     "DARNER_CACHE_DIR",
@@ -1069,6 +1071,8 @@ fn players_own(key: &str) -> bool {
         "DARNER_ADVISOR",
         // (The opt-out of the per-start picks, `auto_switches`: the player's own choice.)
         "DARNER_AUTO_SWITCHES",
+        "DARNER_TITLE_AFFINITY",
+        "DARNER_TITLE_SLOW_SPREAD",
         PRELOAD_JOBS,
         "DARNER_FPS_LINE",
         "DARNER_HUD_SIDE",
