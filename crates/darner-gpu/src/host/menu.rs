@@ -628,6 +628,8 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_SCRATCH_CARD", label: "menu.setting.scratch_card", values: &[("", "menu.value.off"), ("1", "menu.option.scratch_card.nvidia"), ("force", "menu.option.scratch_card.force")], live: false },
     // Share one change-journal read across refreshed copies; this replaces the separate pre-sifts.
     Item { var: "DARNER_NEW_BATCH", label: "menu.setting.new_batch", values: UNSET_ON, live: false },
+    // Omit graphics root-argument calls when this recording already holds the same value.
+    Item { var: "DARNER_ROOT_ARG_SKIP", label: "menu.setting.root_arg_skip", values: UNSET_ON, live: false },
     // Ask ahead for queued submissions' write-watch pages on a helper thread.
     Item { var: "DARNER_ASK_LINE", label: "menu.setting.ask_line", values: UNSET_ON, live: false },
     // Find dirty pages without resetting them in the caller; a helper resets behind it.
