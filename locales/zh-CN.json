@@ -815,7 +815,7 @@
     "play.settings.reset_prompt": "\n建议移除以上覆盖项，采用经过测试的默认值。画面、纹理质量、显存上限、帧生成、操作和统计面板的选择会保留，原设置会保存为 darner-settings.txt.before-v2。\n\n选「是」使用推荐设置。\n选「否」保留这些配置。\n\n此提示只显示一次。",
     "play.settings.reset_title": "Darner 推荐设置",
     "play.startup_error": "错误：{0}",
-    "preload.description": "预编译完成后，游玩时可减少现场编译造成的卡顿。",
+    "preload.description": "预编译已记录的管线。全新缓存的首次游玩仍会现场编译新管线。",
     "preload.explain.build": "再构建先前记录的管线，并为游戏加载阶段保存管线库，",
     "preload.explain.duration": "所需时间取决于硬件，主要是 CPU 性能。",
     "preload.explain.invalidate": "更新 Darner 或显卡驱动后，可能需要重新预编译。",

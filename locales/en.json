@@ -824,7 +824,7 @@
     "play.settings.reset_prompt": "\nRecommended: remove these lines so the tested defaults apply. Your picture, texture quality, video memory limit, frame generation, controls and stats panel choices are kept, and your file as it was is saved as darner-settings.txt.before-v2.\n\nYes: use the recommended settings.\nNo: keep my lines as they are.\n\nYou are asked this once.",
     "play.settings.reset_title": "Darner: recommended settings",
     "play.startup_error": "Error: {0}",
-    "preload.description": "Built once, so the game does not stop to make them while you play.",
+    "preload.description": "Builds recorded pipelines. A fresh cache still compiles new ones during its first play.",
     "preload.explain.build": "made in earlier runs are built, and those it needs while loading are stored where it loads",
     "preload.explain.duration": "This takes a while, and possibly a long time, depending on your hardware (CPU above all).",
     "preload.explain.invalidate": "A later update of this build, or a new graphics driver, may need a new preload.",
