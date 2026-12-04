@@ -614,6 +614,8 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_THIN", label: "menu.setting.thin_lists", values: ON_UNSET, live: false },
     Item { var: "DARNER_JOIN_PARTS", label: "menu.setting.join_parts", values: &[("8", "8"), ("", "menu.option.join_parts.default")], live: false },
     Item { var: "DARNER_ASYNC_SUBMIT", label: "menu.setting.async_submit", values: UNSET_ON, live: false },
+    // Mode 2 splits preparation and sending, but keeps four known ordering hazards on the line thread.
+    Item { var: "DARNER_SUBMIT_SPLIT", label: "menu.setting.submit_split", values: &[("", "menu.value.off"), ("1", "menu.option.submit_split.mode1"), ("2", "menu.option.submit_split.mode2")], live: false },
     // Keep the frame's heap-buffer refreshes ahead of lists that read them; off is a CPU A/B.
     Item { var: "DARNER_THIN_HEAP_ORDER", label: "menu.setting.thin_heap_order", values: &[("", "menu.value.on"), ("0", "menu.value.off")], live: false },
     // Keep this experiment off until a game run establishes its performance impact.
@@ -1008,6 +1010,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "menu.setting.list_summary.help.1",
             "menu.setting.list_summary.help.2",
             "menu.setting.list_summary.help.3",
+        ],
+        "DARNER_SUBMIT_SPLIT" => [
+            "menu.setting.submit_split.help.1",
+            "menu.setting.submit_split.help.2",
+            "menu.setting.submit_split.help.3",
         ],
         "DARNER_ASK_LINE" => [
             "menu.setting.ask_line.help.1",
