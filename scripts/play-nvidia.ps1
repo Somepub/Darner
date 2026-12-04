@@ -142,6 +142,8 @@ $settings = @{
     # 19.0 on an RTX 4070 Ti SUPER, and it held a menu back (#771). -More @{DARNER_CARD_AWAKE='1'} turns it on.
     DARNER_CARD_BUFFERS_MIN_KB = '64'; DARNER_INDIRECT_WINDOW = '1'; DARNER_INDIRECT_BATCH = '2'
     DARNER_UPLOAD_AHEAD = '1'; DARNER_SHOW_AFTER = '1'; DARNER_MAP_THREADS = '1'
+    # Fit write-watch costs to join ranges only when that costs less (measured on an RTX 5070).
+    DARNER_ASK_JOIN_COST = '1'
     # Shader writes into big write-combined copies stay on the card (-5 ms a frame)
     DARNER_WC_NO_BACK = '1'; DARNER_WC_NO_BACK_MIN_KB = '1024'
     # The title's page-mapping copies kept without Windows views (no cutscene freezes at scene cuts)
