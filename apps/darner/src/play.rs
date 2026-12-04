@@ -374,7 +374,7 @@ const KEPT: &[&str] = &[
 ];
 
 /// The switch that turns [`auto_switches`] on (`DARNER_AUTO_SWITCHES=1`, in the settings file or
-/// `--set`; a variable in the environment is cleared like any other, [`KEPT`]). Off by default:
+/// `--set`; also passed to F1 so its persisted choice is visible there). Off by default:
 /// the owner's rule (2026-12-03) is that the recommended settings are offered once at the first
 /// start ([`offer_auto_detect`]) and not applied again behind the player's back.
 const AUTO_SWITCHES: &str = "DARNER_AUTO_SWITCHES";
@@ -478,7 +478,7 @@ fn auto_switches(s: &mut BTreeMap<String, String>, menu: &[(String, String)], o:
     // The last word wins: --set over the settings file (which `s` already holds).
     let file = menu.iter().rev().find(|(k, _)| k == AUTO_SWITCHES).map(|(_, v)| v.trim().to_owned());
     let set = more.iter().rev().filter_map(|m| m.split_once('=')).find(|(k, _)| k.trim() == AUTO_SWITCHES).map(|(_, v)| v.trim().to_owned());
-    let in_s = s.remove(AUTO_SWITCHES).map(|v| v.trim().to_owned());
+    let in_s = s.get(AUTO_SWITCHES).map(|v| v.trim().to_owned());
     if set.or(in_s).or(file).as_deref() != Some("1") {
         return Vec::new();
     }
@@ -518,7 +518,7 @@ fn apply_auto(
     lines
 }
 
-/// A `DARNER_...` variable (in any case, as Windows reads the names) that is not a kept path.
+/// A `DARNER_...` variable (in any case, as Windows reads the names) not in [`KEPT`].
 fn stale_switch(name: &str) -> bool {
     name.get(.."DARNER_".len()).is_some_and(|p| p.eq_ignore_ascii_case("DARNER_")) && !KEPT.iter().any(|kept| name.eq_ignore_ascii_case(kept))
 }
@@ -2841,7 +2841,7 @@ fn restart_args(o: &Play) -> String {
     args.join(" ")
 }
 
-/// The `DARNER_...` variables to clear: every one but the kept paths.
+/// The `DARNER_...` variables to clear: every one but the explicitly kept names.
 /// Names compare without case, as Windows reads them: a differently cased
 /// leftover would survive the clearing and still answer the settings'
 /// lookups.
@@ -4005,8 +4005,8 @@ DARNER_MENU_S_RES=360
         assert!(!s.contains_key("DARNER_PIPELINE_WORKERS") && s.contains_key("DARNER_TEXTURE_ROOM_PERCENT"));
     }
 
-    /// Off unless `DARNER_AUTO_SWITCHES=1` (file or `--set`); the switch is not passed on and
-    /// nothing here touches the settings file.
+    /// Off unless `DARNER_AUTO_SWITCHES=1` (file or `--set`); the choice stays available to F1,
+    /// while the per-start picks are not written to the settings file.
     #[test]
     fn auto_switches_off_by_default_and_write_nothing() {
         let dir = std::env::temp_dir().join(format!("darner-auto-{}", std::process::id()));
@@ -4017,7 +4017,8 @@ DARNER_MENU_S_RES=360
         let menu = parse_menu(text);
         let (mut s, _) = settings(&options(), &menu, Some(Path::new("x")));
         assert!(auto_switches(&mut s, &menu, &options()).is_empty());
-        assert!(!s.contains_key(AUTO_SWITCHES) && !s.contains_key("DARNER_PIPELINE_WORKERS"));
+        assert_eq!(s.get(AUTO_SWITCHES).map(String::as_str), Some("0"));
+        assert!(!s.contains_key("DARNER_PIPELINE_WORKERS"));
         // Nothing set: off too.
         let (mut s, _) = settings(&options(), &[], Some(Path::new("x")));
         assert!(auto_switches(&mut s, &[], &options()).is_empty());
@@ -4028,7 +4029,7 @@ DARNER_MENU_S_RES=360
         let on = parse_menu("DARNER_AUTO_SWITCHES=1\r\n");
         let (mut s, _) = settings(&o, &on, Some(Path::new("x")));
         assert!(auto_switches(&mut s, &on, &o).is_empty());
-        assert!(!s.contains_key(AUTO_SWITCHES));
+        assert_eq!(s.get(AUTO_SWITCHES).map(String::as_str), Some("0"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         let _ = std::fs::remove_dir_all(&dir);
         // The switch is the player's own line for the settings-version question; the picks never are.
