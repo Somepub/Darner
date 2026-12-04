@@ -613,6 +613,8 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_ASYNC_SUBMIT", label: "menu.setting.async_submit", values: UNSET_ON, live: false },
     // Keep this experiment off until a game run establishes its performance impact.
     Item { var: "DARNER_LIST_SUMMARY", label: "menu.setting.list_summary", values: UNSET_ON, live: false },
+    // Ask ahead for queued submissions' write-watch pages on a helper thread.
+    Item { var: "DARNER_ASK_LINE", label: "menu.setting.ask_line", values: UNSET_ON, live: false },
     // TOOLS: where our files are kept (`folder_choices`).
     Item { var: HOME_ROW, label: "menu.setting.data_folder", values: &[("", "menu.option.data_folder.default")], live: false },
     Item { var: CACHE_ROW, label: "menu.setting.shader_cache_folder", values: &[("", "menu.option.shader_cache_folder.default")], live: false },
@@ -992,6 +994,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "menu.setting.list_summary.help.1",
             "menu.setting.list_summary.help.2",
             "menu.setting.list_summary.help.3",
+        ],
+        "DARNER_ASK_LINE" => [
+            "menu.setting.ask_line.help.1",
+            "menu.setting.ask_line.help.2",
+            "menu.setting.ask_line.help.3",
         ],
         "DARNER_JOIN_PARTS" => [
             "menu.setting.join_parts.help.1",
