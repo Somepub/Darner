@@ -612,6 +612,8 @@ const ITEMS: &[Item] = &[
     // (23.6 frames a second against 21.1, warm cache). Frame generation needs the line of submissions:
     // without THIN, ASYNC SUBMIT gives it.
     Item { var: "DARNER_THIN", label: "menu.setting.thin_lists", values: ON_UNSET, live: false },
+    // Drop only identical consecutive plain state calls; leave the experiment off until measured.
+    Item { var: "DARNER_THIN_COALESCE", label: "menu.setting.thin_coalesce", values: UNSET_ON, live: false },
     Item { var: "DARNER_JOIN_PARTS", label: "menu.setting.join_parts", values: &[("8", "8"), ("", "menu.option.join_parts.default")], live: false },
     Item { var: "DARNER_ASYNC_SUBMIT", label: "menu.setting.async_submit", values: UNSET_ON, live: false },
     // Mode 2 splits preparation and sending, but keeps four known ordering hazards on the line thread.
@@ -1009,6 +1011,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "menu.setting.thin_lists.help.1",
             "menu.setting.thin_lists.help.2",
             "menu.setting.thin_lists.help.3",
+        ],
+        "DARNER_THIN_COALESCE" => [
+            "menu.setting.thin_coalesce.help.1",
+            "menu.setting.thin_coalesce.help.2",
+            "menu.setting.thin_coalesce.help.3",
         ],
         "DARNER_LIST_SUMMARY" => [
             "menu.setting.list_summary.help.1",
