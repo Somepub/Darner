@@ -172,6 +172,8 @@ $settings = @{
     DARNER_LEAVE_OUT = '02384a60fda6f2d0,731a39171b568298'
     # Pipelines the title makes are written down, so `darner warm` can make them ahead
     DARNER_PIPELINE_BOOK = '1'
+    # Quick known library loads once waited 12-21 s behind longer driver compiles; let them finish first.
+    DARNER_PIPELINE_HITS_FIRST = '1'
     # Fewer makers on 16 GiB hosts reduce shader-build peak memory; `-More` can override.
     # Pipelines the library cannot hold are made again every start. The wait stays at 500 ms: at 50 ms a pass
     # a face needs is dropped.

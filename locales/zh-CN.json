@@ -398,7 +398,7 @@
     "menu.setting.pipeline_hits_first": "优先编译较快的着色器",
     "menu.setting.pipeline_hits_first.help.1": "在已知较慢的着色器中，优先编译预计耗时较短的项。",
     "menu.setting.pipeline_hits_first.help.2": "冷启动时，快速管线库加载曾被长编译阻塞 12–21 秒。",
-    "menu.setting.pipeline_hits_first.help.3": "开启效果尚未测量。默认关闭，重启后生效。",
+    "menu.setting.pipeline_hits_first.help.3": "NVIDIA 启动器默认开启，效果尚未测量。重启后生效。",
     "menu.setting.card_compare_threshold": "GPU 比较缓冲区阈值（KB）",
     "menu.setting.card_compare_threshold.help.1": "指定由 GPU 检查变化的最小游戏缓冲区大小。",
     "menu.setting.card_compare_threshold.help.2": "64 KB 允许 GPU 检查更多缓冲区，",

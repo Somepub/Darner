@@ -399,7 +399,7 @@
     "menu.setting.pipeline_hits_first": "QUICK SHADER BUILDS FIRST",
     "menu.setting.pipeline_hits_first.help.1": "BUILDS THE QUICKER OF KNOWN SLOW SHADERS FIRST.",
     "menu.setting.pipeline_hits_first.help.2": "FAST LIBRARY LOADS ONCE WAITED 12-21 S BEHIND LONG BUILDS.",
-    "menu.setting.pipeline_hits_first.help.3": "PERFORMANCE EFFECT NOT MEASURED. OFF BY DEFAULT; RESTART.",
+    "menu.setting.pipeline_hits_first.help.3": "ON IN NVIDIA LAUNCHER. EFFECT UNMEASURED. RESTART.",
     "menu.setting.card_compare_threshold": "CARD COMPARES FROM (KB)",
     "menu.setting.card_compare_threshold.help.1": "THE SMALLEST GAME BUFFER CHECKED FOR CHANGES ON THE CARD",
     "menu.setting.card_compare_threshold.help.2": "IN PLACE OF THE CPU. 64 CHECKS MORE OF THEM THERE: LESS",
