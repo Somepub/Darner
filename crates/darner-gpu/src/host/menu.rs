@@ -617,6 +617,8 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_LIST_SUMMARY", label: "menu.setting.list_summary", values: UNSET_ON, live: false },
     // Ask ahead for queued submissions' write-watch pages on a helper thread.
     Item { var: "DARNER_ASK_LINE", label: "menu.setting.ask_line", values: UNSET_ON, live: false },
+    // Find dirty pages without resetting them in the caller; a helper resets behind it.
+    Item { var: "DARNER_ASK_FAST", label: "menu.setting.ask_fast", values: UNSET_ON, live: false },
     // Let darner play choose shader workers and frame-generation memory headroom at each start.
     Item { var: "DARNER_AUTO_SWITCHES", label: "menu.setting.auto_switches", values: UNSET_ON, live: false },
     // The slow-core spread measured faster only with the title's processor numbers mapped fast-first.
@@ -1008,6 +1010,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "menu.setting.ask_line.help.1",
             "menu.setting.ask_line.help.2",
             "menu.setting.ask_line.help.3",
+        ],
+        "DARNER_ASK_FAST" => [
+            "menu.setting.ask_fast.help.1",
+            "menu.setting.ask_fast.help.2",
+            "menu.setting.ask_fast.help.3",
         ],
         "DARNER_JOIN_PARTS" => [
             "menu.setting.join_parts.help.1",
