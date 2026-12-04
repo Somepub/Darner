@@ -570,17 +570,21 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
     println!("into the pipeline library: {} pipelines (loading and slow ones), {threads} threads", all.len());
     let began = Instant::now();
     let (count, made) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let failed = Mutex::new(Vec::new());
     let (alive, save_every) = (AtomicUsize::new(0), save_every_from(std::env::var("DARNER_PRELOAD_SAVE_EVERY").ok().as_deref()));
     std::thread::scope(|s| -> Result<()> {
         for t in 0..threads {
             let these: Vec<usize> = all.iter().copied().skip(t).step_by(threads).collect();
-            let (count, made, total, dir, alive) = (&count, &made, all.len(), &dir, &alive);
+            let (count, made, total, dir, alive, failed) = (&count, &made, all.len(), &dir, &alive, &failed);
             alive.fetch_add(1, Ordering::AcqRel);
             spawn_library_worker(s, t, move || {
                 let _gone = WorkerGone(alive);
-                known::make(dir, &these, |_, came| {
+                known::make(dir, &these, |pipeline, came| {
                     let Some((_, there)) = came else { return };
                     made.fetch_add(usize::from(there), Ordering::Relaxed);
+                    if !there {
+                        lock(failed).push(pipeline);
+                    }
                     let n = count.fetch_add(1, Ordering::Relaxed) + 1;
                     if n.is_multiple_of(500) {
                         println!("{n} of {total} in the library, {:.0} s", began.elapsed().as_secs_f64());
@@ -597,6 +601,34 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
         }
         Ok(())
     })?;
+    // A concurrent driver compile can briefly run short of memory. Once the
+    // other workers have dropped their pipelines, retry those misses serially.
+    // A second failure stays out of the library and is reported in the total.
+    let failed = std::mem::take(&mut *lock(&failed));
+    if !failed.is_empty() {
+        let retry_started = Instant::now();
+        let recovered = AtomicUsize::new(0);
+        println!("retrying {} host pipeline misses with one worker", failed.len());
+        std::thread::scope(|s| -> Result<()> {
+            let (dir, failed, made, recovered) = (&dir, &failed, &made, &recovered);
+            spawn_library_worker(s, 0, move || {
+                known::make(dir, failed, |_, came| {
+                    let Some((_, there)) = came else { return };
+                    if there {
+                        made.fetch_add(1, Ordering::Relaxed);
+                        recovered.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            })?;
+            Ok(())
+        })?;
+        println!(
+            "serial retry: {} of {} recovered in {:.0} s",
+            recovered.load(Ordering::Relaxed),
+            failed.len(),
+            retry_started.elapsed().as_secs_f64()
+        );
+    }
     known::keep_preloaded_library().context("saving the preloaded host pipeline library")?;
     println!(
         "{} of {} in the pipeline library in {:.0} s",
