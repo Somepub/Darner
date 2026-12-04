@@ -215,7 +215,7 @@ pub struct Hardware {
     /// The commit limit (memory and page files) and what is left of it now, in MB.
     pub commit_limit_mb: u64,
     pub commit_free_mb: u64,
-    /// Hardware-accelerated GPU scheduling (`HwSchMode` = 2), which DLSS frame generation needs.
+    /// Hardware-accelerated GPU scheduling ([`hags`]), which DLSS frame generation needs.
     pub hags: Option<bool>,
     pub monitor: Option<Monitor>,
 }
@@ -1168,9 +1168,64 @@ fn windows_build() -> Option<u32> {
     String::from_utf16_lossy(&out[..len]).trim().parse().ok()
 }
 
-/// Hardware-accelerated GPU scheduling, as play-rig reads it: `HwSchMode` = 2. No value: off.
+/// Hardware-accelerated GPU scheduling on the card the game runs on, as Windows' graphics
+/// kernel says it; where that cannot be asked (before Windows 10 2004, Wine), the registry.
+///
+/// The registry alone said "off" on a Windows 11 PC (build 26300, RTX 4070 Ti, driver 621.01)
+/// that has no `HwSchMode` value and has scheduling on (the kernel: supported 1, enabled 1,
+/// enabled by default 0), and the picks turned frame generation off there.
 #[cfg(windows)]
 fn hags() -> Option<bool> {
+    kernel_hags().or_else(registry_hags)
+}
+
+/// `D3DKMT_WDDM_2_7_CAPS`: bit 0 `HwSchSupported`, bit 1 `HwSchEnabled`, bit 2
+/// `HwSchEnabledByDefault`.
+#[cfg(any(windows, test))]
+fn hags_enabled(caps: u32) -> bool {
+    caps & 2 != 0
+}
+
+#[cfg(windows)]
+fn kernel_hags() -> Option<bool> {
+    use windows_sys::Wdk::Graphics::Direct3D::{
+        D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO, D3DKMT_WDDM_2_7_CAPS,
+        D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, KMTQAITYPE_WDDM_2_7_CAPS,
+    };
+    use windows_sys::Win32::Foundation::LUID;
+    // Wine's gdi32 has no D3DKMTQueryAdapterInfo before Wine 9: a call there faults.
+    if crate::resource::on_wine() {
+        return None;
+    }
+    let (adapter, ..) = darner_shader::emit::host::hardware_adapter()?;
+    // SAFETY: a plain DXGI query.
+    let luid = unsafe { adapter.GetDesc1() }.ok()?.AdapterLuid;
+    let mut open = D3DKMT_OPENADAPTERFROMLUID {
+        AdapterLuid: LUID { LowPart: luid.LowPart, HighPart: luid.HighPart },
+        hAdapter: 0,
+    };
+    // SAFETY: a structure of ours the call fills in.
+    if unsafe { D3DKMTOpenAdapterFromLuid(&mut open) } != 0 {
+        return None;
+    }
+    let mut caps = D3DKMT_WDDM_2_7_CAPS::default();
+    let mut query = D3DKMT_QUERYADAPTERINFO {
+        hAdapter: open.hAdapter,
+        Type: KMTQAITYPE_WDDM_2_7_CAPS,
+        pPrivateDriverData: (&raw mut caps).cast(),
+        PrivateDriverDataSize: size_of::<D3DKMT_WDDM_2_7_CAPS>() as u32,
+    };
+    // SAFETY: the adapter opened above and room for the caps asked for.
+    let status = unsafe { D3DKMTQueryAdapterInfo(&mut query) };
+    // SAFETY: the handle opened above, closed once.
+    unsafe { D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: open.hAdapter }) };
+    // SAFETY: the caps are one DWORD, and every bit pattern is one.
+    (status == 0).then(|| hags_enabled(unsafe { caps.Anonymous.Value }))
+}
+
+/// `HwSchMode` = 2. No value: off.
+#[cfg(windows)]
+fn registry_hags() -> Option<bool> {
     use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows_sys::Win32::System::Registry::{
         HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
@@ -1223,6 +1278,14 @@ fn monitor() -> Option<Monitor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduling_is_the_enabled_bit_alone() {
+        // Supported and enabled, not enabled by default: the PC `hags` tells of.
+        assert!(hags_enabled(0b011));
+        // Supported and enabled by default, switched off.
+        assert!(!hags_enabled(0b101));
+    }
 
     fn pc(name: &str, vendor_id: u32, budget_mb: u64, height: u32, hz: u32) -> Hardware {
         Hardware {

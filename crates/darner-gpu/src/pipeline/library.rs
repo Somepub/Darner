@@ -1223,8 +1223,21 @@ fn store(library: &Library, name: &HSTRING, pso: &ID3D12PipelineState) {
     let _call = call("store", &name.to_string());
     // SAFETY: a live pipeline; a name already stored (a description that
     // differs) is refused, which leaves the library as it was.
-    if unsafe { library.library.StorePipeline(PCWSTR(name.as_ptr()), pso) }.is_ok() {
-        library.added.fetch_add(1, Ordering::Relaxed);
+    match unsafe { library.library.StorePipeline(PCWSTR(name.as_ptr()), pso) } {
+        Ok(()) => {
+            library.added.fetch_add(1, Ordering::Relaxed);
+        }
+        // E_INVALIDARG: the name is stored already (another worker made it too).
+        Err(e) if e.code() == windows::Win32::Foundation::E_INVALIDARG => {}
+        // Anything else refused every store on a player's PC (saves of 0 bytes, every pipeline
+        // made again each start, 2026-12-04): said once with the code, then counted.
+        Err(e) => {
+            static REFUSED: AtomicU64 = AtomicU64::new(0);
+            let n = REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
+            if n == 1 || n.is_power_of_two() && n >= 1024 {
+                tracing::warn!(error = %e, code = format_args!("{:#x}", e.code().0), refused = n, "host pipeline library: the driver refused to store a pipeline; it will be made again next start");
+            }
+        }
     }
 }
 

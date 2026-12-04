@@ -307,7 +307,7 @@ enum Kind {
 /// The stats panel's width at 100%, and the most rows it shows (every part on): rows of a
 /// name and a number, rows of smaller text, and lines between parts.
 const STATS_WIDTH: u32 = 264;
-const STATS_MOST: (u32, u32, u32) = (21, 7, 7);
+const STATS_MOST: (u32, u32, u32) = (22, 7, 7);
 /// The most bars under the graphs ([`below`]).
 const BARS: u32 = 2;
 
@@ -524,6 +524,37 @@ fn generated(fps: f64, reading: crate::streamline::FramegenReading) -> StatRow {
     StatRow::Metric { label, value, color, bold: true, small: false }
 }
 
+/// The NVIDIA Reflex row: off, or on/boost (with the latest PCL sim-to-GPU latency when available).
+fn reflex_row(reading: crate::streamline::ReflexReading) -> StatRow {
+    use crate::streamline::{ReflexMode, ReflexReading};
+    match reading {
+        ReflexReading::Off => StatRow::Metric {
+            label: tr("panel.metric.reflex").to_owned(),
+            value: tr("panel.reflex.off").to_owned(),
+            color: theme::MUTED,
+            bold: false,
+            small: false,
+        },
+        ReflexReading::Active { mode, latency_us } => {
+            let mode_text = match mode {
+                ReflexMode::Boost => tr("panel.reflex.boost"),
+                ReflexMode::On | ReflexMode::Off => tr("panel.reflex.on"),
+            };
+            let value = match latency_us {
+                Some(us) => tr_format("panel.reflex.latency", &[&mode_text, &format_args!("{:.1}", us as f64 / 1e3)]),
+                None => mode_text.to_owned(),
+            };
+            StatRow::Metric {
+                label: tr("panel.metric.reflex").to_owned(),
+                value,
+                color: theme::MINT,
+                bold: true,
+                small: false,
+            }
+        }
+    }
+}
+
 fn dlss_mode(mode: &str) -> &str {
     let key = match mode {
         "off" => "panel.dlss.mode.off",
@@ -601,6 +632,7 @@ struct Numbers {
     output: [u32; 2],
     upscaler: StatRow,
     framegen: StatRow,
+    reflex: StatRow,
     /// The display's peak in nits while the swap chain shows an HDR colour
     /// space (`HDR` and the nits after the output size).
     hdr: Option<u32>,
@@ -641,6 +673,7 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
         group.push(metric("panel.metric.output", output, theme::TEXT));
         group.push(n.upscaler.clone());
         group.push(n.framegen.clone());
+        group.push(n.reflex.clone());
         let (rays, on) = n.rays;
         group.push(StatRow::Metric { label: tr("panel.metric.ray_tracing").to_owned(), value: tr(rays).to_owned(), color: if on { theme::PINK } else { theme::MUTED }, bold: on, small: false });
         groups.push(group);
@@ -760,6 +793,7 @@ fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (
             _ => upscaler(dlss.map(|(mode, _, _, preset)| (mode, preset))),
         },
         framegen: generated(1e3 / ms.max(0.001), crate::streamline::framegen_reading()),
+        reflex: reflex_row(crate::streamline::reflex_reading()),
         hdr: crate::host::hdr_display_info().filter(|_| super::hdr_active()).map(|[_, max, _]| max.round() as u32),
         rays,
         specs: if parts.specs { super::specs::lines(host, COLUMNS as usize) } else { Vec::new() },
@@ -1921,6 +1955,30 @@ mod tests {
         rows_fit(&[generated(999.9, Dlss(Some(6))), generated(27.5, Dlss(None)), generated(27.5, Fsr(Some("3.1.6".to_owned()))), generated(27.5, FsrOffHdr)]);
     }
 
+    /// The NVIDIA Reflex row tells whether Reflex is off, on, or boost (with latency) and fits.
+    #[test]
+    fn reflex_status_is_told() {
+        use crate::streamline::{ReflexMode, ReflexReading};
+        assert_eq!(label_and_value(&reflex_row(ReflexReading::Off)), ("REFLEX", "OFF"));
+        assert_eq!(
+            label_and_value(&reflex_row(ReflexReading::Active { mode: ReflexMode::On, latency_us: None })),
+            ("REFLEX", "ON")
+        );
+        assert_eq!(
+            label_and_value(&reflex_row(ReflexReading::Active { mode: ReflexMode::On, latency_us: Some(12_400) })),
+            ("REFLEX", "ON  12.4 MS")
+        );
+        assert_eq!(
+            label_and_value(&reflex_row(ReflexReading::Active { mode: ReflexMode::Boost, latency_us: Some(18_700) })),
+            ("REFLEX", "ON + BOOST  18.7 MS")
+        );
+        rows_fit(&[
+            reflex_row(ReflexReading::Off),
+            reflex_row(ReflexReading::Active { mode: ReflexMode::On, latency_us: None }),
+            reflex_row(ReflexReading::Active { mode: ReflexMode::Boost, latency_us: Some(999_900) }),
+        ]);
+    }
+
     /// The upscaling row names DLSS's mode and preset, and fits the box.
     #[test]
     fn the_upscaler_is_told() {
@@ -1996,6 +2054,7 @@ mod tests {
             output: [7680, 4320],
             upscaler: upscaler(Some(("ultra performance", Some('M')))),
             framegen: generated(999.9, crate::streamline::FramegenReading::Dlss(Some(6))),
+            reflex: reflex_row(crate::streamline::ReflexReading::Active { mode: crate::streamline::ReflexMode::Boost, latency_us: Some(99_900) }),
             hdr: Some(400),
             rays: ("panel.ray_tracing.hardware", true),
             specs: vec!["W".repeat(COLUMNS as usize + 5); 4],
@@ -2024,7 +2083,7 @@ mod tests {
         assert!(labels(NONE).is_empty());
         assert_eq!(labels(Parts { fps: true, ..NONE }), ["FPS", "FRAME", "LONGEST"]);
         assert_eq!(labels(Parts { game: true, ..NONE }), ["CONSOLE", "BUILD"]);
-        assert_eq!(labels(Parts { picture: true, ..NONE }), ["SCENE", "OUTPUT", "DLSS", "FRAME GEN 6X", "RAY TRACING"]);
+        assert_eq!(labels(Parts { picture: true, ..NONE }), ["SCENE", "OUTPUT", "DLSS", "FRAME GEN 6X", "REFLEX", "RAY TRACING"]);
         assert_eq!(labels(Parts { gpu: true, ..NONE }), ["GPU BUSY", "WAITS FOR GPU", "DRAWS", "DROPPED"]);
         assert_eq!(labels(Parts { memory: true, ..NONE }), ["GAME RAM", "VRAM", "SHARED"]);
         // The VRAM bar is under the graphs, with them, and not without the card ledger.
@@ -2479,6 +2538,7 @@ mod tests {
             output: [2560, 1440],
             upscaler: upscaler(Some(("quality", Some('K')))),
             framegen: generated(27.5, crate::streamline::FramegenReading::Dlss(Some(2))),
+            reflex: reflex_row(crate::streamline::ReflexReading::Active { mode: crate::streamline::ReflexMode::On, latency_us: Some(14_200) }),
             hdr: None,
             rays: ("panel.ray_tracing.off", false),
             specs: ["CPU AMD RYZEN 7 7800X3D 8-CORE", "CPU 4.85 GHZ  16 THREADS", "RAM 32 GB  6000 MT/S  2 STICKS", "GPU GEFORCE RTX 5070  12 GB"].map(str::to_owned).to_vec(),

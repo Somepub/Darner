@@ -351,6 +351,15 @@ fn borderless_style(style: u32, ex: u32) -> (u32, u32) {
     )
 }
 
+/// The style Alt+Enter goes back to: the one saved before the window was made borderless,
+/// with the window's visibility as it is now. `DARNER_FULLSCREEN` makes the window borderless
+/// at its creation, before the title shows it, so the saved style had no `WS_VISIBLE`, and
+/// going back hid the window: a white area, gone from the taskbar, the game still running
+/// (#136). Pure, for testing.
+fn restored_style(saved: u32, now: u32) -> u32 {
+    (saved & !wm::WS_VISIBLE) | (now & wm::WS_VISIBLE)
+}
+
 /// What a window was before it was made borderless: Alt+Enter goes back to it.
 struct Windowed {
     window: usize,
@@ -399,7 +408,8 @@ fn toggle_fullscreen(hwnd: HWND) {
             if !backdrop.is_null() {
                 wm::DestroyWindow(backdrop);
             }
-            wm::SetWindowLongW(hwnd, wm::GWL_STYLE, saved.style as i32);
+            let now = wm::GetWindowLongW(hwnd, wm::GWL_STYLE) as u32;
+            wm::SetWindowLongW(hwnd, wm::GWL_STYLE, restored_style(saved.style, now) as i32);
             wm::SetWindowLongW(hwnd, wm::GWL_EXSTYLE, saved.ex as i32);
             let r = saved.rect;
             wm::SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top,
@@ -1794,6 +1804,14 @@ mod tests {
         assert_eq!(fullscreen_box(2560, 1600, 2560, 1440, false), (0, 80, 2560, 1440));
         // Explicit stretch fills the screen.
         assert_eq!(fullscreen_box(5120, 2160, 3840, 2160, true), (0, 0, 5120, 2160));
+    }
+
+    #[test]
+    fn going_back_from_borderless_keeps_the_window_shown() {
+        let saved = wm::WS_OVERLAPPEDWINDOW | wm::WS_CLIPSIBLINGS;
+        let now = wm::WS_POPUP | wm::WS_VISIBLE | wm::WS_CLIPSIBLINGS;
+        assert_eq!(restored_style(saved, now), saved | wm::WS_VISIBLE);
+        assert_eq!(restored_style(saved | wm::WS_VISIBLE, wm::WS_POPUP), saved);
     }
 
     #[test]

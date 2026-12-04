@@ -149,11 +149,9 @@ $settings = @{
     # Textures: pool with no blocks made ahead, 24 ms a pass with catch-up, levels not on demand (as play mode, #205)
     DARNER_TEXTURE_POOL = '1'; DARNER_RIPE_BLOCKS = '0'; DARNER_TEXTURE_NO_WAIT = '1'; DARNER_TEXTURE_CATCHUP = '1'
     DARNER_TEXTURE_STAGE_MS = '24'; DARNER_LEVELS_ON_DEMAND = '0'
-    # DARNER_POOL_SMALL at its default (textures of 64 KiB and less at 4 KiB multiples in the pool): the 64 KiB
-    # placement was for device losses on an AMD card. On the RTX 5070 Ti the same ~18,000 textures took 1.52 GB
-    # instead of 2.24 and the pool's blocks 2.8 GB instead of 3.9; no device loss in six minutes.
-    # Small textures at 4 KiB. RTX 2060, Series S, one switch: about 10 fps to 13, about 800 MB less on the card (2026-11-28)
-    DARNER_PRELUDE_UPLOADS = '1'; DARNER_SHOW_NEW_LATER = '1'; DARNER_POOL_SMALL = '0'; DARNER_TABLED_REREAD = '1'
+    # DARNER_POOL_SMALL=auto, as play mode: small textures at 4 KiB in blocks of their own with a discrete NVIDIA
+    # card (about 2.4 GB less on the card at the bench); other cards keep 64 KiB steps until tested
+    DARNER_PRELUDE_UPLOADS = '1'; DARNER_SHOW_NEW_LATER = '1'; DARNER_POOL_SMALL = 'auto'; DARNER_TABLED_REREAD = '1'
     DARNER_QUEUE_HOST_TEXTURES = '0'
     # Descriptor heaps' records
     DARNER_HEAP_SYNC_FIRST = '1'; DARNER_SYNC_IN_PLACE = '1'; DARNER_SPANS_QUICK = '1'; DARNER_SYNC_FINE = '1'

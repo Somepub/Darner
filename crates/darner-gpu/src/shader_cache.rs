@@ -71,7 +71,7 @@ pub(crate) fn counts() -> (u64, u64) {
 /// `DARNER_HDR_CLAMP=0`, `DARNER_SAMPLED_MARKS=1` or `DARNER_DEFRAG=0` still
 /// were. The other switches the translator reads are in the key another way or
 /// change no translation: the tests check each of them.
-const KEYED: [&str; 56] = [
+const KEYED: [&str; 59] = [
     "DARNER_EXACT64",
     "DARNER_HWRT_MIN_T",
     "DARNER_VIEW_START_REMAINDER",
@@ -128,6 +128,9 @@ const KEYED: [&str; 56] = [
     "DARNER_GUARD_LIVENESS",
     "DARNER_LDS_BATCH",
     "DARNER_PAIR_FIRST",
+    "DARNER_LEGACY_FINITE",
+    "DARNER_MOVREL_WATERFALL",
+    "DARNER_LICM_CBUF",
 ];
 
 /// What identifies a translation beside its container: the translator
@@ -192,6 +195,11 @@ fn build() -> [u8; 32] {
         if darner_shader::emit::sampled_marks_on() {
             bytes.extend_from_slice(b"DARNER_SAMPLED_MARKS=1");
             bytes.push(0);
+        }
+        // (Programs with loop limits of their own are keyed apart, `host_shader`.)
+        let named = darner_shader::emit::program_loop_limits();
+        if !named.is_empty() {
+            tracing::warn!(programs = ?named, "DARNER_SHADER_LOOP_LIMIT_OF: these programs' loops stop sooner");
         }
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&darner_shader::emit::shader_opt().to_le_bytes());
@@ -411,7 +419,18 @@ fn shader_variant_as(container: &[u8], link: Option<MeshLink<'_>>, masked: bool)
     };
     let key = variant_key(build(), link.as_ref(), masked);
     let shader = match CACHE.get() {
-        Some(cache) => cached(cache, &key, container, translate),
+        // A program with a loop limit of its own (`DARNER_SHADER_LOOP_LIMIT_OF`) has its own
+        // key, the variant's with the limit; every other program keeps the one it had.
+        Some(cache) => match darner_shader::emit::program_loop_limit(container) {
+            Some(limit) => {
+                let mut named = blake3::Hasher::new();
+                named.update(&key);
+                named.update(b"DARNER_SHADER_LOOP_LIMIT_OF=");
+                named.update(&limit.to_le_bytes());
+                cached(cache, named.finalize().as_bytes(), container, translate)
+            }
+            None => cached(cache, &key, container, translate),
+        },
         None => translate(container),
     }?;
     // Its static samplers into the list every process makes them from.
@@ -1064,6 +1083,8 @@ mod tests {
             "DARNER_RDNA_FLOAT",
             // #404: keyed only when on, beside DARNER_BVH_NO_HIT.
             "DARNER_PORT_CBV",
+            // Keyed only when set, as above (program_loop_limit: the named programs' own key).
+            "DARNER_SHADER_LOOP_LIMIT_OF",
             // #2156: keyed only when set, beside the fixed part (`particle_knee`).
             "DARNER_PARTICLE_KNEE",
             // Hardware ray tracing: keyed only when on, as DARNER_PORT_CBV.

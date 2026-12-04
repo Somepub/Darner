@@ -776,6 +776,19 @@ pub(super) use analysis::{
 };
 #[cfg(test)]
 pub(super) use analysis::wave64_why_reasons;
+
+/// `DARNER_LEGACY_FINITE`: the values a legacy multiply takes as numbers and no infinities
+/// ([`super::bitcode::opt`]'s `assumed_finite`): 1 constant buffer reads, 2 texture reads, 4 buffer
+/// reads, 8 sums, products, selects, minima and maxima of such values, 16 a loop's phi of them.
+/// Default 0: each one is proved. 31 (all of them) took 1.5 ms of the 3.9 ms the zero guards cost
+/// a frame on an RTX 2080 Ti (boat scene, 2026-12-02), but a test of PR #76 on an RTX 5090 showed
+/// dark speckled blotches on roads at sunset with 31 that were gone with 0, so 31 stays opt-in
+/// until the value that is not finite is found. It only acts where the legacy products are
+/// guarded (`host_rdna`: AMD RDNA cards, or `DARNER_HOST_RDNA=1`).
+fn legacy_finite() -> u32 {
+    static BITS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BITS.get_or_init(|| std::env::var("DARNER_LEGACY_FINITE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0) & 31)
+}
 use analysis::{
     UavOrder, all_lane_blocks_of, every_thread_blocks, lane_constant_masks, lane_uniform,
     lds_analyze, lds_bounds, lds_init_hoist_on, log_wave64_why, meeting_mode, need, uav_order,
@@ -1126,6 +1139,8 @@ pub(super) fn host_max_wave() -> u32 {
 thread_local! {
     /// A test's host wave size, for its thread only ([`set_host_max_wave`] is the process's).
     pub(super) static TEST_HOST_WAVE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// A test's [`lds_isolated_add`], for its thread only (the switch is read once a process).
+    pub(super) static TEST_LDS_ISOLATED_ADD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 pub(super) fn reads_mask_as_data(st: &Structured, i: &Inst) -> bool {
@@ -1406,6 +1421,10 @@ pub(super) fn code_table_after() -> bool {
 /// Whether an isolated, non-returning LDS add in one console wave may run on host waves of 32
 /// (`DARNER_LDS_ISOLATED_ADD=1`; off by default until a run checks the picture, #187).
 pub(super) fn lds_isolated_add() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LDS_ISOLATED_ADD.get() {
+        return on;
+    }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("DARNER_LDS_ISOLATED_ADD").is_some_and(|v| v == "1"))
 }
@@ -4663,7 +4682,8 @@ impl<'a> Lower<'a> {
             // A product is not 0 only where one factor is 0 and the other an
             // infinity or no number: never of a value with itself, nor of two
             // finite ones, and only where the finite one of two is 0.
-            let (fa, fb) = (self.s.m.bounded(a, 12).is_some(), self.s.m.bounded(b, 12).is_some());
+            let k = legacy_finite();
+            let (fa, fb) = (self.s.m.assumed_finite(a, k, 8), self.s.m.assumed_finite(b, k, 8));
             let not_zero = |l: &Self, x: V| l.s.m.float_k(x).is_some_and(|k| k != 0.0 && k.is_finite());
             if a == b || fa && fb || not_zero(self, a) || not_zero(self, b) {
                 return m;
@@ -14897,11 +14917,17 @@ impl<'a> Lower<'a> {
         // count (at most `trips::TRIP_CEILING`): PS_IntegrateEnvBRDF's 256
         // and 512 samples a texel were cut to 128.
         let own = self.trips.get(&h).copied().unwrap_or(0);
-        match super::loop_limit() {
+        let limit = match super::loop_limit() {
             LOOP_LIMIT if self.s.pixel => own.max(1 << 7),
             LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => own.max(1 << 8),
             LOOP_LIMIT => own.max(1 << 12),
             named => named,
+        };
+        // A program named with a limit of its own (`DARNER_SHADER_LOOP_LIMIT_OF`) has it in
+        // place of its stage's.
+        match super::loop_limit() {
+            LOOP_LIMIT => super::translating_loop_limit().unwrap_or(limit),
+            _ => limit,
         }
     }
 

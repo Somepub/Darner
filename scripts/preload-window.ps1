@@ -389,7 +389,8 @@ function Start-PreloadWindow([string]$Splash, [string]$Icon, [string]$StateFile,
 # `into_library` print them).
 function Update-PreloadWindow($sync, [string]$Line) {
     if (-not $sync) { return }
-    $t = $Line.Trim()
+    # Colour codes (ESC [ ... m) left out: the log's coloured lines showed them raw (#166).
+    $t = ($Line -replace '\x1b\[[0-9;]*[A-Za-z]', '').Trim()
     if (-not $t) { return }
     $step = {
         param([int]$n, [int]$total)

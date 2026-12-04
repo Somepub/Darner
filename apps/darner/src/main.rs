@@ -6,6 +6,8 @@
 mod census;
 mod inspect;
 #[cfg(windows)]
+mod nvprofile;
+#[cfg(windows)]
 mod play;
 #[cfg(windows)]
 mod preload_ui;
@@ -451,6 +453,22 @@ enum Command {
     #[command(about = i18n::text("cli.command.get_mfg"))]
     GetMfg,
     #[cfg(windows)]
+    #[command(about = i18n::text("cli.command.nv_profile"))]
+    NvProfile {
+        /// The shader heap's size, MiB: 1024 or 2048.
+        #[arg(long, default_value_t = 2048)]
+        mb: u32,
+        /// Delete the profile this made instead.
+        #[arg(long, conflicts_with = "status")]
+        remove: bool,
+        /// Only show what the driver applies now (no administrator needed).
+        #[arg(long)]
+        status: bool,
+        /// Another exe name the game runs as (a renamed darner.exe); may be given again.
+        #[arg(long = "exe", value_name = "NAME")]
+        exes: Vec<String>,
+    },
+    #[cfg(windows)]
     #[command(about = i18n::text("cli.command.pads"))]
     Pads {
         /// How long to watch, in seconds.
@@ -810,6 +828,18 @@ fn main() -> Result<()> {
         Command::GetD3d12 => play::get_d3d12(),
         #[cfg(windows)]
         Command::GetMfg => play::get_mfg(),
+        #[cfg(windows)]
+        Command::NvProfile { mb, remove, status, exes } => {
+            let own = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+            let exes = nvprofile::exe_names(own.as_deref(), &exes);
+            if remove {
+                nvprofile::remove()
+            } else if status {
+                nvprofile::status(&exes)
+            } else {
+                nvprofile::install(mb, &exes)
+            }
+        }
         #[cfg(windows)]
         Command::Pads { seconds } => {
             play::pad_settings();

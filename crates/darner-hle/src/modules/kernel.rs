@@ -799,10 +799,9 @@ fn priority_rules(
 /// held at `n` at most for the whole run, but for "time critical" (the title's
 /// audio thread), which is kept. Ten of the title's job threads ask for
 /// "highest" and spin while they wait; above the submitting thread and its
-/// helpers ("above normal") they take their processors from them (wait
-/// profile of 2026-11-29 on a 6-core Ryzen 5 7500X3D: 10 % of the submitting
-/// thread's time ready but not running; with `n = 0` the frame went from 52.6
-/// to 48.1 ms on a fixed bench in the Victoire-NVIDIA fork, before this port).
+/// helpers ("above normal") they take their processors from them (the
+/// submitting thread was ready but not running 10 % of its time; with `n = 0`
+/// the frame went from 52.6 to 48.1 ms on a fixed bench, #199).
 fn priority_max() -> Option<i32> {
     static MAX: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
     *MAX.get_or_init(|| {

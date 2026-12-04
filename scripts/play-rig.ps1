@@ -244,7 +244,10 @@ function Get-Rig([string]$gameExe, [string]$darnerExe) {
     }
     $generation = Get-RtxGeneration $gpu.Name
 
-    $hags = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name HwSchMode -ErrorAction SilentlyContinue).HwSchMode -eq 2
+    # No value on Windows 11: on, as play-nvidia-framegen.ps1 reads it (a PC with scheduling on had none, and
+    # frame generation was left off for it). The game asks Windows itself at its start and says so if it is off.
+    $hagsMode = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name HwSchMode -ErrorAction SilentlyContinue).HwSchMode
+    $hags = ($hagsMode -eq 2) -or ($null -eq $hagsMode -and $build -ge 22000)
 
     $sticks = @(Get-CimInstance Win32_PhysicalMemory)
     $ramSpeed = ($sticks | ForEach-Object { if ($_.ConfiguredClockSpeed) { $_.ConfiguredClockSpeed } else { $_.Speed } } | Measure-Object -Minimum).Minimum

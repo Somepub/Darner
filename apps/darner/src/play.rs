@@ -135,8 +135,8 @@ const SETTINGS: &[(&str, &str)] = &[
     // The layer's threads a frame waits for, above normal priority (foxhound: cutscene worst second 74.8 -> 63.8 ms)
     ("DARNER_HELPER_PRIORITY", "1"),
     // The title's "highest" job threads held at normal, below the submitting thread and those
-    // helpers; time critical (audio) kept (Series S bench, RTX 5070 + Ryzen 5 7500X3D: frame time
-    // in the heavy part 44.7 -> 40.8 ms, p99 55.6 -> 50.5 ms, textures shown in time far more often)
+    // helpers; time critical (audio) kept: frame time in the heavy part of the Series S bench
+    // about 4 ms lower, p99 about 5 ms lower (#199)
     ("DARNER_TITLE_PRIORITY_MAX", "0"),
     // Shader writes into big write-combined copies stay on the card
     ("DARNER_WC_NO_BACK", "1"),
@@ -154,11 +154,10 @@ const SETTINGS: &[(&str, &str)] = &[
     // Off while foliage flickers in the combined build (#1006 with wave 1, 2026-11-28).
     ("DARNER_PRELUDE_UPLOADS", "1"),
     ("DARNER_SHOW_NEW_LATER", "1"),
-    // Small textures at 4 KiB in the pool. One switch, RTX 2060, Series S:
-    // about 10 fps to 13, about 800 MB less on the card (2026-11-28).
-    // The device losses that kept this off are where the switch is read.
-    // Off again (2026-11-28): with it on, trees flashed in and out in play.
-    ("DARNER_POOL_SMALL", "0"),
+    // Small textures at 4 KiB in blocks of their own with a discrete NVIDIA card: about
+    // 2.4 GB less on the card at the bench, twice as many textures kept while driving.
+    // Other cards keep 64 KiB steps until tested ("1" puts them on any card, "0" off).
+    ("DARNER_POOL_SMALL", "auto"),
     ("DARNER_TABLED_REREAD", "1"),
     ("DARNER_QUEUE_HOST_TEXTURES", "0"),
     // Descriptor heaps' records
@@ -383,6 +382,16 @@ const AUTO_SWITCHES: &str = "DARNER_AUTO_SWITCHES";
 /// (answered either way), so it is never asked again.
 const AUTO_OFFERED: &str = "DARNER_MENU_AUTO_OFFERED";
 
+/// Whether the player can be asked a question here: what they type comes from a console, and
+/// what we print goes straight to one. A launcher that reads our output line by line
+/// (`Play-MyRig.cmd`, `scripts\play-rig.ps1`) shows a question that ends without a new line
+/// only when something else ends the line, so the start waited, unseen, for an answer (the
+/// first-start offer of auto-detect's picks, 2026-12-03). Not asked, each question's own
+/// no-console path runs.
+fn can_ask() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
 /// Whether the first-start offer is still due: auto-detect never wrote to this file (no
 /// `DARNER_MENU_AUTO` mark) and the offer was not made before.
 fn auto_offer_due(lines: &[(String, String)]) -> bool {
@@ -397,7 +406,7 @@ fn auto_offer_due(lines: &[(String, String)]) -> bool {
 fn offer_auto_detect(home: &Path) {
     let file = darner_hle::settings::file_in(home);
     let lines = darner_hle::settings::read(&file).unwrap_or_default();
-    if !auto_offer_due(&lines) || !std::io::stdin().is_terminal() {
+    if !auto_offer_due(&lines) || !can_ask() {
         return;
     }
     let rec = darner_hle::rig::recommend(&darner_hle::rig::detect());
@@ -535,6 +544,7 @@ fn default_bindings(file: &Path) -> std::io::Result<()> {
 
 const RESOLUTIONS: [&str; 3] = ["1440", "1080to1440", "4k"];
 const DLSS_MODES: [&str; 6] = ["off", "dlaa", "quality", "balanced", "performance", "ultraperformance"];
+const REFLEX_MODES: [&str; 3] = ["off", "on", "boost"];
 /// The Series S scene heights the F1 menu offers and the DLSS mode of each: the picture
 /// is 1920x1080, the scene that mode's share of it (720: the game's own size, and what
 /// it stays at without DLSS: the title's own FidelityFX path from 540 stopped it at the
@@ -564,6 +574,8 @@ pub(crate) struct Play {
     no_framegen_ready: bool,
     #[arg(help = i18n::text("cli.play.fg_type"), long, default_value = "auto", value_parser = FG_TYPES)]
     fg_type: String,
+    #[arg(help = i18n::text("cli.play.reflex"), long, default_value = "off", value_parser = REFLEX_MODES)]
+    reflex: String,
     #[arg(help = i18n::text("cli.play.fps"), long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..=1000))]
     fps: u32,
     #[arg(help = i18n::text("cli.play.set"), long = "set", value_name = "NAME=VALUE")]
@@ -1055,6 +1067,7 @@ fn players_own(key: &str) -> bool {
         "DARNER_DUALSENSE",
         "DARNER_DLSS_PRESET",
         "DARNER_MOVIE_GATE",
+        "DARNER_SKIP_BINK",
         "DARNER_MFG_UNLOCKER",
         "DARNER_FORCE_MFG_RTX40",
         "DARNER_TEXTURE_QUALITY",
@@ -1068,6 +1081,7 @@ fn players_own(key: &str) -> bool {
         // (Saved by F1 rows too: the v2 question took them away, codeberg #80.)
         "DARNER_TEARING",
         "DARNER_SHARPEN",
+        "DARNER_REFLEX",
         "DARNER_KEY_STICK_MENU",
         "DARNER_SHOW_CONSOLE",
     ];
@@ -1251,6 +1265,12 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         .and_then(|f| f.parse::<u32>().ok())
         .filter(|f| (1..=1000).contains(f))
         .unwrap_or(o.fps);
+    let reflex = match saved("DARNER_REFLEX") {
+        Some("" | "off") => "off",
+        Some("on") => "on",
+        Some("boost") => "boost",
+        _ => o.reflex.as_str(),
+    };
 
     let mut s: BTreeMap<String, String> = SETTINGS.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
@@ -1334,9 +1354,15 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
             s.insert("DARNER_FRAMEGEN_ROOM_RESERVE".to_owned(), "1".to_owned());
         }
     }
+    if reflex != "off"
+        && let Some(dir) = streamline
+    {
+        s.insert("DARNER_REFLEX".to_owned(), reflex.to_owned());
+        s.entry("DARNER_STREAMLINE_DIR".to_owned()).or_insert_with(|| dir.to_string_lossy().into_owned());
+    }
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
     set("DARNER_FRAME_INTERVAL_US", &(1_000_000.0 / f64::from(fps)).round().to_string());
-    for (k, v) in menu.iter().filter(|(k, _)| !k.starts_with("DARNER_MENU_")) {
+    for (k, v) in menu.iter().filter(|(k, _)| !k.starts_with("DARNER_MENU_") && k != "DARNER_REFLEX") {
         if k == "DARNER_TEXTURE_ROOM_PERCENT" {
             s.remove("DARNER_FRAMEGEN_ROOM_RESERVE");
         }
@@ -1365,6 +1391,9 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
             s.remove("DARNER_FRAMEGEN_ROOM_RESERVE");
         }
         s.insert(k.trim().to_owned(), v.trim().to_owned());
+    }
+    if s.get("DARNER_REFLEX").is_some_and(|v| matches!(v.as_str(), "" | "off")) {
+        s.remove("DARNER_REFLEX");
     }
     if ultra {
         // Over the rows and `--set`: every pass that costs and can go, goes.
@@ -1624,7 +1653,7 @@ fn offer_dlss(picked: bool) {
         return;
     }
     let declined = to.join("declined");
-    if declined.exists() || !std::io::stdin().is_terminal() {
+    if declined.exists() || !can_ask() {
         println!("{}", tr("play.dlss.missing"));
         return;
     }
@@ -1668,7 +1697,7 @@ pub(crate) fn get_fsr() -> Result<()> {
 fn offer_fsr(card: &str) {
     let Ok(to) = amd_home() else { return };
     let declined = to.join("declined");
-    if declined.exists() || !std::io::stdin().is_terminal() {
+    if declined.exists() || !can_ask() {
         println!("{}", tr("play.fsr.missing"));
         return;
     }
@@ -1752,6 +1781,20 @@ fn player_set(menu: &[(String, String)], o: &Play, key: &str) -> bool {
         || std::env::var_os(key).is_some()
 }
 
+/// The breakable glass's alpha prepass pixel shader, left out on AMD cards (see `prepare`).
+const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
+
+/// `list` (a DARNER_LEAVE_OUT value, hashes split by commas) with `hash` added once.
+fn with_left_out(list: &str, hash: &str) -> String {
+    if list.split(',').any(|h| h.trim().eq_ignore_ascii_case(hash)) {
+        list.to_owned()
+    } else if list.trim().is_empty() {
+        hash.to_owned()
+    } else {
+        format!("{},{hash}", list.trim_end_matches(','))
+    }
+}
+
 /// An AMD Radeon card, by its adapter name ("AMD Radeon RX 9070 XT", "Radeon RX 6600 XT").
 fn amd_card(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -1760,6 +1803,12 @@ fn amd_card(name: &str) -> bool {
 
 /// An AMD RDNA 2 / 3 / 3.5 (e.g. Radeon 8060S, 890M) / 4 card that can use
 /// AMD's PC FidelityFX FSR 4 upscaler (with FSR 3.1 fallback where FSR 4 is absent).
+/// Whether a frame generation type (F1's, or `--fg-type`) is FSR 4 on an AMD card FSR 4 runs
+/// on: AUTO, and FSR 3, which needs DLSS (see `prepare`).
+fn amd_takes_fsr4(fg_type: &str) -> bool {
+    matches!(fg_type, "auto" | "fsr")
+}
+
 fn amd_fsr4_card(name: &str) -> bool {
     if !amd_card(name) {
         return false;
@@ -1809,7 +1858,7 @@ pub(crate) fn get_mfg() -> Result<()> {
 fn offer_mfg(card: &str, menu_file: &Path) -> bool {
     let Ok(to) = mfg_home() else { return false };
     let declined = to.join("declined");
-    if declined.exists() || !std::io::stdin().is_terminal() {
+    if declined.exists() || !can_ask() {
         return false;
     }
     println!("This card ({card}) runs DLSS, but NVIDIA's DLSS frame generation only on RTX 40 and later.");
@@ -2099,7 +2148,7 @@ fn check_shader_model() -> Result<()> {
         }
         println!("It is Microsoft's own, under Microsoft's licence, from nuget.org (about 22 MB, once),");
         println!("and goes into {}.", to.display());
-        let yes = if std::io::stdin().is_terminal() {
+        let yes = if can_ask() {
             print!("{}", tr("play.download_single"));
             let _ = std::io::stdout().flush();
             let mut answer = String::new();
@@ -2374,18 +2423,38 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         menu.retain(|(k, _)| !SAFE_START_LEAVES_OUT.contains(&k.as_str()));
         println!("{}", tr("play.safe_start"));
     }
-    let picked = menu.iter().rev().find(|(k, _)| k == "DARNER_MENU_DLSS").map(|(_, v)| v.as_str());
+    let picked = menu.iter().rev().find(|(k, _)| k == "DARNER_MENU_DLSS").map(|(_, v)| v.clone());
+    let picked_reflex = menu
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "DARNER_REFLEX")
+        .is_some_and(|(_, v)| matches!(v.as_str(), "on" | "boost"));
     let mut effective = o.clone();
-    if effective.fg_type == "auto"
-        && !menu.iter().any(|(k, _)| k == "DARNER_MENU_FG_TYPE")
-        && darner_hle::streamline::adapter_name().is_some_and(|c| amd_fsr4_card(&c))
-    {
+    // AMD cards FSR 4 runs on: AUTO, or FSR 3 (which needs DLSS for the upscaling and so never
+    // runs on them), is FSR 4. AUTO saved by F1 counted as a choice before, and frame generation
+    // stayed off on those cards (2026-12-03: RX 9070 XT, "FSR 3 frame generation stays off").
+    let fg_chosen = menu
+        .iter()
+        .rev()
+        .find(|(k, v)| k == "DARNER_MENU_FG_TYPE" && FG_TYPES.contains(&v.as_str()))
+        .map_or(effective.fg_type.clone(), |(_, v)| v.clone());
+    if amd_takes_fsr4(&fg_chosen) && darner_hle::streamline::adapter_name().is_some_and(|c| amd_fsr4_card(&c)) {
+        if fg_chosen == "fsr" {
+            println!("AMD card: FSR 3 frame generation needs DLSS, which AMD cards do not have; FSR 4 is used.");
+        }
         effective.fg_type = "fsr4".to_owned();
+        for (k, v) in &mut menu {
+            if k == "DARNER_MENU_FG_TYPE" {
+                *v = "fsr4".to_owned();
+            }
+        }
     }
     let (planned, _) = settings(&effective, &menu, Some(Path::new(".")));
     let uses_pc_fsr = planned.get("DARNER_PC_FSR").is_some_and(|v| v == "1");
-    if !uses_pc_fsr && planned.contains_key("DARNER_DLSS") && streamline_dir(&here).is_none() {
-        offer_dlss(picked.is_some_and(|d| DLSS_MODES.contains(&d)));
+    if ((!uses_pc_fsr && planned.contains_key("DARNER_DLSS")) || planned.contains_key("DARNER_REFLEX"))
+        && streamline_dir(&here).is_none()
+    {
+        offer_dlss(picked.as_deref().is_some_and(|d| DLSS_MODES.contains(&d)) || picked_reflex);
     }
     let streamline = streamline_dir(&here);
     let (mut s, series_s) = settings(&effective, &menu, streamline.as_deref());
@@ -2425,6 +2494,18 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         && darner_hle::streamline::adapter_name().is_some_and(|c| amd_card(&c))
     {
         s.insert("DARNER_VIEW_START_REMAINDER".to_owned(), "0".to_owned());
+    }
+    // The breakable glass's alpha prepass (pixel cad3ecfdcdcf2a7d, with vertex 4afb138ba2e54313)
+    // is left out on AMD cards: AMD's shader compiler faulted building its pipeline in every
+    // AMD crash report on v2026.12.03.01 that named one (8 logs, RX 9060 XT, RX 7900 XTX and
+    // others, drivers 26.6.2 and 26.10.44, amdxc64.dll+0xd7d464/+0xd7d274/+0xcde82c), at start.
+    // DARNER_AMD_GLASS_PREPASS=1 keeps it.
+    if std::env::var_os("DARNER_AMD_GLASS_PREPASS").is_none_or(|v| v != "1")
+        && s.get("DARNER_AMD_GLASS_PREPASS").is_none_or(|v| v != "1")
+        && darner_hle::streamline::adapter_name().is_some_and(|c| amd_card(&c))
+    {
+        let list = s.entry("DARNER_LEAVE_OUT".to_owned()).or_default();
+        *list = with_left_out(list, AMD_GLASS_PREPASS);
     }
     // The relay (DARNER_RELAY) at stage 0 on AMD cards unless the player set it (the settings
     // file, F1, `--set` or the environment). Players' AMD runs with ray tracing off, 2026-12-02/03:
@@ -2624,6 +2705,9 @@ fn restart_args(o: &Play) -> String {
         args.push("--framegen-ready".to_owned());
     }
     args.extend(["--fg-type".to_owned(), quoted(&o.fg_type), "--fps".to_owned(), o.fps.to_string()]);
+    if o.reflex != "off" {
+        args.extend(["--reflex".to_owned(), quoted(&o.reflex)]);
+    }
     for more in &o.more {
         // The running environment already carries this count. Let F1's saved choice win on restart.
         if darner_core::renamed::new_names(more).split_once('=').is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case(PRELOAD_JOBS)) {
@@ -2981,6 +3065,7 @@ mod tests {
             framegen_ready: false,
             no_framegen_ready: false,
             fg_type: "auto".to_owned(),
+            reflex: "off".to_owned(),
             fps: 1000,
             more: Vec::new(),
             preload: false,
@@ -3402,6 +3487,33 @@ DARNER_THIN=
         assert_eq!(s.get("DARNER_THIN"), None);
     }
 
+    /// A player's own `DARNER_TEX_PARK_LESS_SETTLE=0` in the settings file wins over the
+    /// launcher's frame generation default (players asked how to turn it off, 2026-12-03).
+    #[test]
+    fn auto_and_fsr_3_are_fsr_4_on_amd_cards_that_run_it() {
+        assert!(amd_takes_fsr4("auto") && amd_takes_fsr4("fsr"));
+        assert!(!amd_takes_fsr4("fsr4") && !amd_takes_fsr4("dlss"));
+    }
+
+    #[test]
+    fn the_glass_prepass_is_added_to_a_leave_out_list_once() {
+        assert_eq!(with_left_out("", AMD_GLASS_PREPASS), "cad3ecfdcdcf2a7d");
+        assert_eq!(with_left_out("02384a60fda6f2d0,731a39171b568298", AMD_GLASS_PREPASS), "02384a60fda6f2d0,731a39171b568298,cad3ecfdcdcf2a7d");
+        assert_eq!(with_left_out("a,CAD3ECFDCDCF2A7D", AMD_GLASS_PREPASS), "a,CAD3ECFDCDCF2A7D");
+        assert_eq!(with_left_out("a,", AMD_GLASS_PREPASS), "a,cad3ecfdcdcf2a7d");
+    }
+
+    #[test]
+    fn a_saved_settle_off_beats_the_frame_generation_default() {
+        let menu = parse_menu("DARNER_MENU_FRAMEGEN=2
+DARNER_MENU_DLSS=quality
+DARNER_TEX_PARK_LESS_SETTLE=0
+");
+        let (s, _) = settings(&options(), &menu, Some(Path::new("x")));
+        assert_eq!(s.get("DARNER_FRAMEGEN").map(String::as_str), Some("1"));
+        assert_eq!(s.get("DARNER_TEX_PARK_LESS_SETTLE").map(String::as_str), Some("0"));
+    }
+
     #[test]
     fn what_the_menu_saved_goes_over_the_options() {
         let menu = parse_menu(
@@ -3790,5 +3902,25 @@ DARNER_MENU_S_RES=360
         assert!(!auto_offer_due(&parse_menu("DARNER_MENU_AUTO_OFFERED=1\r\n")));
         assert!(!auto_offer_due(&parse_menu("DARNER_MENU_AUTO=tier=2;DARNER_MENU_PRESET=low\r\n")));
         assert!(players_own(AUTO_OFFERED));
+    }
+
+    #[test]
+    fn standalone_reflex_sets_streamline_dir_and_survives_menu_roundtrip() {
+        assert!(players_own("DARNER_REFLEX"));
+        let mut o = options();
+        o.dlss = "off".to_owned();
+        o.reflex = "boost".to_owned();
+        let (s, _) = settings(&o, &[], Some(Path::new("nvidia-sdk")));
+        assert_eq!(s.get("DARNER_REFLEX").map(String::as_str), Some("boost"));
+        assert_eq!(s.get("DARNER_STREAMLINE_DIR").map(String::as_str), Some("nvidia-sdk"));
+        assert!(!s.contains_key("DARNER_DLSS"));
+
+        // Saved empty value in F1 (OFF) overrides CLI --reflex and clears DARNER_REFLEX.
+        let (s, _) = settings(&o, &parse_menu("DARNER_REFLEX=\r\n"), Some(Path::new("nvidia-sdk")));
+        assert!(!s.contains_key("DARNER_REFLEX"));
+
+        // Restart args omit default "off" and preserve explicit "on"/"boost".
+        assert!(!restart_args(&options()).contains("--reflex"));
+        assert!(restart_args(&o).contains("--reflex 'boost'"));
     }
 }

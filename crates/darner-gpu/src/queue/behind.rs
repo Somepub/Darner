@@ -866,7 +866,10 @@ impl Work for Job {
                 crate::capture::op(queue, || format!("RUN submission of {} lists (its thread's)", order.len()));
                 let after = crate::host::two_queues::take_after(queue);
                 crate::host::two_queues::for_title(super::kind_of(queue), after, || match crate::host::host() {
-                    Some(host) => host.execute_late(lists, order),
+                    Some(host) => {
+                        crate::streamline::render_submit_begin();
+                        host.execute_late(lists, order);
+                    }
                     None => drop(lists),
                 });
                 QUEUED.fetch_sub(1, Relaxed);
@@ -878,7 +881,10 @@ impl Work for Job {
                 });
                 let after = crate::host::two_queues::take_after(queue);
                 crate::host::two_queues::for_title(super::kind_of(queue), after, || match crate::host::host() {
-                    Some(host) => host.execute_parts(lists, order, &parts),
+                    Some(host) => {
+                        crate::streamline::render_submit_begin();
+                        host.execute_parts(lists, order, &parts);
+                    }
                     None => drop(lists),
                 });
                 // (A part that had no list is one all the same.)
