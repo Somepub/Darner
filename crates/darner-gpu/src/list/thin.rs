@@ -191,7 +191,12 @@ impl Front {
         if self.closed || self.recording.is_none() {
             return;
         }
-        if coalesce() && repeats(&self.words, self.last, op, args) {
+        // Most operations cannot be coalesced; keep their hot path off the cached switch.
+        if op <= Plain::SET_PIPELINE as u64
+            && self.last.is_some()
+            && coalesce()
+            && repeats(&self.words, self.last, op, args)
+        {
             REPEATS.fetch_add(1, Relaxed);
             return;
         }
