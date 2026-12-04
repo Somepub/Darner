@@ -334,9 +334,21 @@ In the same outdoor runs, `the texture queue's lock` (`TextureQueue` in
   `noting a slot's record` calls even with `QueueMarks` skipping ~2.0 million no-op calls).
 - Most of the wait (up to 286 ms of 365 ms in a single 5 s window) is recording threads
   piling up behind `due_and_census`, which holds the `Mutex` for **51-70 ms / 5 s** (~200
-  calls) scanning `BTreeMap<u32, Waiting>`. Replacing `BTreeMap` with a contiguous dense
-  array and `O(1)` index (and separating the cold 40-byte `Checked` tuple from the hot scan
-  fields) is an uncontested next target.
+  calls) scanning `BTreeMap<u32, Waiting>`. At the time, replacing that scan with a due-frame
+  index and separating the cold `Checked` tuple from hot scan fields was the next target.
+
+### Follow-up: due-frame index
+
+The current tree has the default-on `DARNER_DUE_INDEX`: entries are grouped by due frame, with
+O(1) slot lookup and maintained census counters. An A/B on an RTX 3060 12 GB at 1440p
+reported `held taking the slots due` falling from 75.0 ms to 41.0 ms median per 5 s, total
+queue-lock wait falling from 721.9 ms to 593.3 ms mean per 5 s, and 3D frame median/p95/longest
+falling from 82.9/125.3/640.7 ms to 77.8/108.9/268.7 ms. The measurements are recorded in
+`crates/darner-gpu/src/descriptor/host.rs` beside the implementation.
+
+These are a different machine and later code than the RTX 5090 runs above. Treat the 5090
+figures as a pre-index baseline; remeasure the current queue-lock sites before proposing
+another structural change.
 
 ## Shaders on 32-lane waves (`a4d05e7`)
 
