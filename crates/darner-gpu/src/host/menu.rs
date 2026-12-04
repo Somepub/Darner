@@ -213,7 +213,8 @@ fn page_of(var: &str) -> &'static str {
         "DARNER_AMBIENT" | "DARNER_SHADOW_LIFT" | "DARNER_PROBE_NEUTRAL" | "DARNER_AMBIENT_SPECULAR"
         | "DARNER_AMBIENT_AIR" | "DARNER_WATER_LIGHT" | "DARNER_LEAVE_OUT" | "DARNER_PAINTED_EVERY" => "lighting",
         "DARNER_INPLACE_VIEW" | "DARNER_VRAM_BUDGET_MB" | "DARNER_SOFT_VIEWS" | "DARNER_TEXTURE_NO_WAIT"
-        | "DARNER_TEXTURE_QUALITY" | "DARNER_WC_NO_BACK" | "DARNER_DUE_INDEX" | "DARNER_SWEEP_OFF_THREAD" => "memory",
+        | "DARNER_TEXTURE_QUALITY" | "DARNER_WC_NO_BACK" | "DARNER_DUE_INDEX" | "DARNER_QUEUE_BATCH"
+        | "DARNER_SWEEP_OFF_THREAD" => "memory",
         FRAMEGEN | "DARNER_MENU_FG_TYPE" | "DARNER_MOVIE_GATE" | MFG | FORCE_MFG => "framegen",
         "DARNER_ADVISOR" | "DARNER_FPS_LINE" | HUD_SIDE | "DARNER_FULLSCREEN" | "DARNER_HDR" | LANGUAGE | "DARNER_SKIP_BINK" => "display",
         v if v == "DARNER_PANEL" || v.starts_with("DARNER_PANEL_") => "stats",
@@ -591,6 +592,8 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_TEXTURE_NO_WAIT", label: "menu.setting.texture_no_wait", values: ON_UNSET, live: false },
     // The texture queue scan index (`descriptor/host.rs`); changing it takes effect next start.
     Item { var: "DARNER_DUE_INDEX", label: "menu.setting.texture_queue_index", values: &[("1", "menu.value.on"), ("0", "menu.value.off")], live: false },
+    // Batch texture-queue updates to amortize lock acquisitions; on by default (`draw::queue_batch`).
+    Item { var: "DARNER_QUEUE_BATCH", label: "menu.setting.texture_queue_batch", values: &[("1", "menu.value.on"), ("0", "menu.value.off")], live: false },
     // Let periodic cleanup run beside submissions; the existing switch is opt-in.
     Item { var: "DARNER_SWEEP_OFF_THREAD", label: "menu.setting.sweep_off_thread", values: UNSET_ON, live: false },
     // Large textures without their top level(s) on the card (crate::resource::quality).
