@@ -630,6 +630,8 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_NEW_BATCH", label: "menu.setting.new_batch", values: UNSET_ON, live: false },
     // Omit graphics root-argument calls when this recording already holds the same value.
     Item { var: "DARNER_ROOT_ARG_SKIP", label: "menu.setting.root_arg_skip", values: UNSET_ON, live: false },
+    // Omit input-assembler calls only while the host vertex or index views match exactly.
+    Item { var: "DARNER_IA_BIND_SKIP", label: "menu.setting.ia_bind_skip", values: UNSET_ON, live: false },
     // Skip repeated non-UAV table entries only when the record and list epoch still match.
     Item { var: "DARNER_TABLE_SAME", label: "menu.setting.table_same", values: UNSET_ON, live: false },
     // Ask ahead for queued submissions' write-watch pages on a helper thread.

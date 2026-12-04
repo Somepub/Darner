@@ -189,6 +189,39 @@ pub(crate) struct IndexView {
     format: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HostVertexView {
+    location: u64,
+    size: u32,
+    stride: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HostVertexBindings {
+    views: [HostVertexView; 32],
+    count: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HostIndexBinding {
+    location: u64,
+    size: u32,
+    format: i32,
+}
+
+/// Whether repeated input-assembler bindings of identical host views are
+/// skipped (`DARNER_IA_BIND_SKIP=1`; off by default).
+fn ia_bind_skip() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("DARNER_IA_BIND_SKIP");
+        if on {
+            tracing::info!("DARNER_IA_BIND_SKIP=1: repeated input-assembler vertex and index bindings are skipped when the host views match");
+        }
+        on
+    })
+}
+
 /// Host states of a depth target, and of a texture shaders read.
 const DEPTH_WRITE: u32 = 0x10;
 const DEPTH_READ: u32 = 0x20;
@@ -676,6 +709,10 @@ pub(crate) struct State {
     compute: Vec<Root>,
     vertex: [VertexView; 32],
     index: IndexView,
+    /// What this recording already has in its input assembler, if the
+    /// identical-view optimization is enabled.
+    host_vertices: Option<HostVertexBindings>,
+    host_index: Option<HostIndexBinding>,
     /// Bound render target and depth resources, for their host states.
     targets: Vec<usize>,
     depth: usize,
@@ -2184,6 +2221,8 @@ impl State {
         self.compute.clear();
         self.vertex = Default::default();
         self.index = IndexView::default();
+        self.host_vertices = None;
+        self.host_index = None;
         self.targets.clear();
         self.depth = 0;
         self.depth_state = 0;
@@ -2575,6 +2614,8 @@ impl State {
         self.root_args.clear();
         self.host_heaps = [0; 2];
         self.host_heaps_set = false;
+        self.host_vertices = None;
+        self.host_index = None;
         if self.topology_set {
             self.set_topology(list, self.topology);
         }
@@ -2883,6 +2924,18 @@ impl State {
         }
         let l = &list.list;
         // Vertex buffers the input layout reads.
+        let skip_ia = (p.slots != 0 || indexed) && ia_bind_skip();
+        let mut current = skip_ia.then_some(HostVertexBindings {
+            views: [
+                HostVertexView {
+                    location: 0,
+                    size: 0,
+                    stride: 0,
+                };
+                32
+            ],
+            count: 0,
+        });
         let mut views = [D3D12_VERTEX_BUFFER_VIEW::default(); 32];
         let mut count = 0;
         for (slot, (view, &v)) in views.iter_mut().zip(&self.vertex).enumerate() {
@@ -2890,6 +2943,9 @@ impl State {
                 continue;
             }
             count = slot + 1;
+            if let Some(current) = &mut current {
+                current.count = count;
+            }
             if v.address == 0 || v.size == 0 {
                 continue;
             }
@@ -2902,12 +2958,20 @@ impl State {
                 SizeInBytes: v.size.min(u32::try_from(shadow.left(v.address)).unwrap_or(u32::MAX)),
                 StrideInBytes: v.stride,
             };
-        }
-        // SAFETY: an open list; the views name live host buffers.
-        unsafe {
-            if count > 0 {
-                l.IASetVertexBuffers(0, Some(&views[..count]));
+            if let Some(current) = &mut current {
+                current.views[slot] = HostVertexView {
+                    location: view.BufferLocation,
+                    size: view.SizeInBytes,
+                    stride: view.StrideInBytes,
+                };
             }
+        }
+        if count > 0 {
+            if !skip_ia || self.host_vertices != current {
+                // SAFETY: an open list; the views name live host buffers.
+                unsafe { l.IASetVertexBuffers(0, Some(&views[..count])) };
+            }
+            self.host_vertices = current;
         }
         if indexed {
             let v = self.index;
@@ -2920,8 +2984,16 @@ impl State {
                 SizeInBytes: v.size.min(u32::try_from(shadow.left(v.address)).unwrap_or(u32::MAX)),
                 Format: DXGI_FORMAT(v.format as i32),
             };
+            let current = HostIndexBinding {
+                location: view.BufferLocation,
+                size: view.SizeInBytes,
+                format: view.Format.0,
+            };
             // SAFETY: an open list; the view names a live host buffer.
-            unsafe { l.IASetIndexBuffer(Some(&view)) };
+            if !skip_ia || self.host_index != Some(current) {
+                unsafe { l.IASetIndexBuffer(Some(&view)) };
+            }
+            self.host_index = skip_ia.then_some(current);
         }
         const RENDER_TARGET: u32 = 0x4;
         if !self.targets_synced {
@@ -2985,6 +3057,8 @@ impl State {
             self.host_roots = [0; 2];
             self.host_heaps = [0; 2];
             self.host_heaps_set = false;
+            self.host_vertices = None;
+            self.host_index = None;
         }
     }
 
@@ -7157,6 +7231,7 @@ impl State {
             };
             // SAFETY: an open list; the view names live scratch memory.
             unsafe { list.list.IASetVertexBuffers(slot, Some(&[view])) };
+            self.host_vertices = None;
         }
         true
     }
