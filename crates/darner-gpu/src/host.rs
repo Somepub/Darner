@@ -15963,9 +15963,21 @@ impl HostList {
 /// [`Batch::copy_spans`] makes them), added to `out`. `false` if the list's
 /// steps are held by another thread now.
 pub(crate) fn refresh_spans(list: &HostList, out: &mut Vec<(usize, usize)>) -> bool {
-    let Ok(deferred) = list.deferred.try_lock() else {
+    let Ok(mut deferred) = list.deferred.try_lock() else {
         return false;
     };
+    if list_summary() {
+        let (steps, summary) = deferred.copies.summarize(step_summary);
+        for span in &summary.refreshes {
+            let Step::Refresh(shadow, ..) = &steps[span.step] else {
+                unreachable!("refresh bound names another step")
+            };
+            if shadow.asked_ahead() {
+                out.push((span.from, span.to));
+            }
+        }
+        return true;
+    }
     let mut spans: ByCopy<(usize, usize)> = ByCopy::default();
     for step in &deferred.copies {
         let Step::Refresh(shadow, address, len) = step else {
