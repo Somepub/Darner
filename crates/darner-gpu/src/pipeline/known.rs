@@ -419,9 +419,22 @@ fn scan_records(mut reader: impl BufRead, len: u64, mut f: impl FnMut(usize, &[u
 
 /// How many pipelines are known in `dir`.
 pub fn count(dir: &Path) -> usize {
+    try_count(dir).unwrap_or_default()
+}
+
+/// Count complete pipeline records without hiding an I/O error.
+pub fn try_count(dir: &Path) -> io::Result<usize> {
     let mut n = 0;
-    if walk_pipelines(dir, |_, _| n += 1).is_err() { return 0 }
-    n
+    walk_pipelines(dir, |_, _| n += 1)?;
+    Ok(n)
+}
+
+/// The stable adapter directory name used by the host pipeline library.
+pub fn adapter_dir_name() -> Option<String> {
+    let (adapter, _, _) = darner_shader::emit::host::hardware_adapter()?;
+    // SAFETY: this reads the description from the live DXGI adapter returned above.
+    let desc = unsafe { adapter.GetDesc1().ok()? };
+    Some(super::library::adapter_dir_name(&desc))
 }
 
 /// The key of each pipeline known in `dir`, as the early list has it.

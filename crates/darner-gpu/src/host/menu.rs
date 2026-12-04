@@ -213,7 +213,7 @@ fn page_of(var: &str) -> &'static str {
         "DARNER_AMBIENT" | "DARNER_SHADOW_LIFT" | "DARNER_PROBE_NEUTRAL" | "DARNER_AMBIENT_SPECULAR"
         | "DARNER_AMBIENT_AIR" | "DARNER_WATER_LIGHT" | "DARNER_LEAVE_OUT" | "DARNER_PAINTED_EVERY" => "lighting",
         "DARNER_INPLACE_VIEW" | "DARNER_VRAM_BUDGET_MB" | "DARNER_SOFT_VIEWS" | "DARNER_TEXTURE_NO_WAIT"
-        | "DARNER_TEXTURE_QUALITY" | "DARNER_WC_NO_BACK" => "memory",
+        | "DARNER_TEXTURE_QUALITY" | "DARNER_WC_NO_BACK" | "DARNER_DUE_INDEX" | "DARNER_SWEEP_OFF_THREAD" => "memory",
         FRAMEGEN | "DARNER_MENU_FG_TYPE" | "DARNER_MOVIE_GATE" | MFG | FORCE_MFG => "framegen",
         "DARNER_ADVISOR" | "DARNER_FPS_LINE" | HUD_SIDE | "DARNER_FULLSCREEN" | "DARNER_HDR" | LANGUAGE | "DARNER_SKIP_BINK" => "display",
         v if v == "DARNER_PANEL" || v.starts_with("DARNER_PANEL_") => "stats",
@@ -589,6 +589,10 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_VRAM_BUDGET_MB", label: "menu.setting.vram_limit", values: &[("", "menu.value.auto"), ("4096", "4 GB"), ("6144", "6 GB"), ("8192", "8 GB"), ("10240", "10 GB"), ("12288", "12 GB")], live: false },
     Item { var: "DARNER_SOFT_VIEWS", label: "menu.setting.soft_views", values: &[("copies", "menu.value.on"), ("", "menu.value.off")], live: false },
     Item { var: "DARNER_TEXTURE_NO_WAIT", label: "menu.setting.texture_no_wait", values: ON_UNSET, live: false },
+    // The texture queue scan index (`descriptor/host.rs`); changing it takes effect next start.
+    Item { var: "DARNER_DUE_INDEX", label: "menu.setting.texture_queue_index", values: &[("1", "menu.value.on"), ("0", "menu.value.off")], live: false },
+    // Let periodic cleanup run beside submissions; the existing switch is opt-in.
+    Item { var: "DARNER_SWEEP_OFF_THREAD", label: "menu.setting.sweep_off_thread", values: UNSET_ON, live: false },
     // Large textures without their top level(s) on the card (crate::resource::quality).
     Item { var: "DARNER_TEXTURE_QUALITY", label: "menu.setting.texture_quality", values: &[("", "menu.option.texture_quality.default"), ("high", "menu.option.texture_quality.high"), ("medium", "menu.option.texture_quality.medium"), ("half", "menu.option.texture_quality.half"), ("low", "menu.option.texture_quality.low")], live: false },
     Item { var: "DARNER_PAINTED_EVERY", label: "menu.setting.repainted_textures", values: &[("", "menu.value.off"), ("1", "menu.option.repainted_textures.1"), ("4", "menu.option.repainted_textures.4")], live: false },
@@ -607,6 +611,8 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_THIN", label: "menu.setting.thin_lists", values: ON_UNSET, live: false },
     Item { var: "DARNER_JOIN_PARTS", label: "menu.setting.join_parts", values: &[("8", "8"), ("", "menu.option.join_parts.default")], live: false },
     Item { var: "DARNER_ASYNC_SUBMIT", label: "menu.setting.async_submit", values: UNSET_ON, live: false },
+    // Keep this experiment off until a game run establishes its performance impact.
+    Item { var: "DARNER_LIST_SUMMARY", label: "menu.setting.list_summary", values: UNSET_ON, live: false },
     // TOOLS: where our files are kept (`folder_choices`).
     Item { var: HOME_ROW, label: "menu.setting.data_folder", values: &[("", "menu.option.data_folder.default")], live: false },
     Item { var: CACHE_ROW, label: "menu.setting.shader_cache_folder", values: &[("", "menu.option.shader_cache_folder.default")], live: false },
@@ -922,6 +928,16 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "menu.setting.texture_no_wait.help.2",
             "menu.setting.texture_no_wait.help.3",
         ],
+        "DARNER_DUE_INDEX" => [
+            "menu.setting.texture_queue_index.help.1",
+            "menu.setting.texture_queue_index.help.2",
+            "menu.setting.texture_queue_index.help.3",
+        ],
+        "DARNER_SWEEP_OFF_THREAD" => [
+            "menu.setting.sweep_off_thread.help.1",
+            "menu.setting.sweep_off_thread.help.2",
+            "menu.setting.sweep_off_thread.help.3",
+        ],
         "DARNER_TEXTURE_QUALITY" => [
             "menu.setting.texture_quality.help.1",
             "menu.setting.texture_quality.help.2",
@@ -971,6 +987,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "menu.setting.thin_lists.help.1",
             "menu.setting.thin_lists.help.2",
             "menu.setting.thin_lists.help.3",
+        ],
+        "DARNER_LIST_SUMMARY" => [
+            "menu.setting.list_summary.help.1",
+            "menu.setting.list_summary.help.2",
+            "menu.setting.list_summary.help.3",
         ],
         "DARNER_JOIN_PARTS" => [
             "menu.setting.join_parts.help.1",

@@ -814,7 +814,11 @@ fn main() -> Result<()> {
                 }
             );
             warm::run(jobs, None, false, used, None)?;
-            warm::into_library(jobs)
+            warm::into_library(jobs)?;
+            if !used {
+                play::record_preloaded_book();
+            }
+            Ok(())
         }
         #[cfg(windows)]
         Command::ClearShaders => play::clear_shaders(),

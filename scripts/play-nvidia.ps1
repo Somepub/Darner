@@ -450,7 +450,7 @@ if ($env:NVIDIA_ADA_MFG -eq '1') {
 # Switches left over in this window are cleared; path settings and the card stay, as the launcher's KEPT
 # keeps them (apps\darner\src\play.rs; darner.toml gives the paths otherwise). Cleared, DARNER_HOME sent
 # the preload's and the game's caches to %LOCALAPPDATA% (#751).
-$paths = 'DARNER_MENU_PAD', 'DARNER_HOME', 'DARNER_ADAPTER', 'DARNER_CONFIG', 'DARNER_GAME_DIR', 'DARNER_CACHE_DIR', 'DARNER_DATA_DIR', 'DARNER_STREAMLINE_DIR', 'DARNER_FIDELITYFX_DIR', 'DARNER_LOG'
+$paths = 'DARNER_MENU_PAD', 'DARNER_HOME', 'DARNER_ADAPTER', 'DARNER_CONFIG', 'DARNER_GAME_DIR', 'DARNER_CACHE_DIR', 'DARNER_LIBRARY_DIR', 'DARNER_DATA_DIR', 'DARNER_STREAMLINE_DIR', 'DARNER_FIDELITYFX_DIR', 'DARNER_LOG'
 Get-ChildItem Env:DARNER_* -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $paths } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 # Play mode's defaults that are part of the shader translation key (apps\darner\src\play.rs): without them
 # a cache made by `darner preload` is never hit and every shader is translated again in play (#4067).

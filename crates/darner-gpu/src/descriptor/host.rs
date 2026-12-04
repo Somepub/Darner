@@ -1699,7 +1699,7 @@ fn host_texture_left_out() {
 
 /// Whether [`TextureQueue`] indexes queued entries by their `due` frame in a
 /// `BTreeMap<u64, Vec<Entry>>` with O(1)-maintained census counters
-/// (`DARNER_DUE_INDEX=1`; off by default: linear scan over `entries`).
+/// (on by default; `DARNER_DUE_INDEX=0` restores the linear scan over `entries`).
 ///
 /// Even with dense 32-byte [`Entry`] records, `collect_due_and_census` scans
 /// every queued slot (25,000-33,000 entries, 800-1,060 KiB) under the queue
@@ -1715,8 +1715,7 @@ fn host_texture_left_out() {
 /// median/p95/longest frame times improved from 82.9/125.3/640.7 ms to
 /// 77.8/108.9/268.7 ms (0 spikes >= 300 ms vs 2).
 pub(crate) fn due_index() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("DARNER_DUE_INDEX"))
+    crate::toggled!("DARNER_DUE_INDEX")
 }
 
 /// Which global census bucket (`c[2]`, `c[3]`, `c[5]`) an [`Entry`] contributes
@@ -2020,7 +2019,7 @@ pub(crate) struct TextureQueue {
     /// `entries[pos].index == index` (used when `due_buckets` is `None`).
     entries: Vec<Entry>,
     by_slot: FastMap<u32, u32>,
-    /// Opt-in per-`due`-frame indexed storage (`DARNER_DUE_INDEX=1`).
+    /// Per-`due`-frame indexed storage (on by default; `DARNER_DUE_INDEX=0` selects the flat queue).
     due_buckets: Option<DueBuckets>,
     /// Cold metadata for slots uploaded whole and waiting for a look again;
     /// contains `index` iff the entry's [`FLAG_CHECKED`] bit is set (`c.2 != 0`).

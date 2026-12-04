@@ -29,7 +29,7 @@
 //! with DLSS frame generation on or ready (`darner get-mfg` fetches it by
 //! hand). It writes its own logs and settings beside the program.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
@@ -352,6 +352,7 @@ const KEPT: &[&str] = &[
     "DARNER_CONFIG",
     "DARNER_GAME_DIR",
     "DARNER_CACHE_DIR",
+    "DARNER_LIBRARY_DIR",
     "DARNER_DATA_DIR",
     "DARNER_STREAMLINE_DIR",
     "DARNER_FIDELITYFX_DIR",
@@ -631,6 +632,10 @@ pub(crate) fn clear_shaders() -> Result<()> {
 
 /// The file in the cache that names the translator its shaders were made with.
 const TRANSLATOR_MARK: &str = "translator.txt";
+/// The pipeline-book count fully preloaded for each adapter, appended after success.
+const PRELOADED_PIPELINES: &str = "preloaded.txt";
+/// The translator that wrote an adapter-scoped host pipeline library.
+const HOST_LIBRARY_TRANSLATOR: &str = "host-pipelines.translator";
 
 /// At a start: a cache whose shaders were made by another translator (an
 /// update that changed how shaders are translated, or a cache from before
@@ -684,6 +689,7 @@ fn is_stale_pipeline_entry(name: &str) -> bool {
     name == "adapters"
         || name == "warm-done.txt"
         || name == "warm-bad.txt"
+        || name == PRELOADED_PIPELINES
         || name.starts_with("host-pipelines.")
 }
 
@@ -2360,28 +2366,145 @@ pub(crate) fn preload_needed(ready: &Ready) -> Option<PathBuf> {
         return None;
     }
     let cfg = darner_core::Config::load().ok()?;
-    let empty = needs_pipelines(&cfg.cache_dir.join("pipelines"));
-    if empty && ready.preload_mark.is_some() {
-        println!("{}", tr("play.preload.cache_empty"));
+    let needed = needs_pipelines(&cfg.cache_dir.join("pipelines"));
+    if needed && ready.preload_mark.is_some() {
+        println!("{}", tr("play.preload.pending"));
         println!("{}", tr("play.preload.duration"));
     }
-    empty.then(|| ready.preload_mark.clone()).flatten()
+    needed.then(|| ready.preload_mark.clone()).flatten()
 }
 
-/// The title's pipeline book is there (what a preload makes from) but no host
-/// pipelines were made from it. Without a book a preload has nothing to make,
-/// and the game records one as it plays.
+/// Whether a title pipeline book needs a warm-up for this adapter.
 fn needs_pipelines(pipelines: &Path) -> bool {
-    fn made_in(dir: &Path) -> bool {
-        std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
-                made_in(&e.path())
-            } else {
-                e.file_name().to_string_lossy().starts_with("host-pipelines.bin") && e.metadata().is_ok_and(|m| m.len() > 0)
-            }
-        })
+    let book = pipelines.join("known-pipelines.bin");
+    let Ok(book_metadata) = std::fs::metadata(&book) else { return false };
+    if !book_metadata.is_file() || book_metadata.len() == 0 {
+        return false;
     }
-    pipelines.join("known-pipelines.bin").is_file() && !made_in(pipelines)
+    let Some(adapter) = darner_hle::known_pipelines::adapter_dir_name() else {
+        // Without a hardware adapter there is no useful per-card warm-up to run.
+        return false;
+    };
+    let library_root = host_library_root(pipelines);
+    let keep_old = std::env::var_os("DARNER_LIBRARY_KEEP_OLD").is_some_and(|value| value == "1");
+    needs_pipelines_for_book_bytes(pipelines, &library_root, &adapter, book_metadata.len(), keep_old)
+}
+
+fn needs_pipelines_for_book_bytes(pipelines: &Path, library_root: &Path, adapter: &str, book_bytes: u64, keep_old: bool) -> bool {
+    if book_bytes == 0 {
+        return false;
+    }
+    let has_library = has_host_library(library_root, adapter, keep_old);
+    if let Some(previous) = read_preloaded_book(pipelines, adapter) {
+        return book_bytes > previous.book_bytes || previous.had_library != has_library;
+    }
+    if !has_library {
+        return true;
+    }
+
+    // Older caches have no book-size mark. If the book now has far more records
+    // than the unique pipelines in warm-done.txt, its library is only partial.
+    let Ok(book_count) = darner_hle::known_pipelines::try_count(pipelines) else { return false };
+    if book_count == 0 {
+        return false;
+    }
+    let warmed = warmed_pipeline_count(pipelines);
+    warmed == 0 || book_count > warmed.saturating_mul(2)
+}
+
+#[derive(Clone, Copy)]
+struct PreloadedBook {
+    book_bytes: u64,
+    had_library: bool,
+}
+
+fn host_library_root(pipelines: &Path) -> PathBuf {
+    std::env::var_os("DARNER_LIBRARY_DIR")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| pipelines.to_path_buf())
+}
+
+fn has_host_library(root: &Path, adapter: &str, keep_old: bool) -> bool {
+    let scoped = root.join("adapters").join(adapter);
+    if host_library_files_exist(&scoped) {
+        // The runtime rejects an adapter-scoped library from a different
+        // translator before it can load or fall back to the legacy library.
+        return keep_old || host_library_translator_matches(&scoped);
+    }
+    // The runtime still reads a legacy root library when no scoped library
+    // exists; it does not apply the scoped translator mark to that file.
+    host_library_files_exist(root)
+}
+
+fn host_library_files_exist(dir: &Path) -> bool {
+    ["host-pipelines.bin", "host-pipelines.next"].iter().any(|name| {
+        let path = dir.join(name);
+        std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+    })
+}
+
+fn host_library_translator_matches(dir: &Path) -> bool {
+    let Some(expected) = darner_hle::modules::d3d12x::shader_translator_id() else { return false };
+    std::fs::read_to_string(dir.join(HOST_LIBRARY_TRANSLATOR)).is_ok_and(|found| found.trim() == expected.trim())
+}
+
+fn read_preloaded_book(pipelines: &Path, adapter: &str) -> Option<PreloadedBook> {
+    let bytes = std::fs::read(pipelines.join(PRELOADED_PIPELINES)).ok()?;
+    let end = bytes.iter().rposition(|byte| *byte == b'\n')?;
+    let mut latest = None;
+    for line in bytes[..=end].split(|byte| *byte == b'\n') {
+        let Ok(line) = std::str::from_utf8(line) else { continue };
+        let mut fields = line.split_whitespace();
+        let (Some(key), Some(count), Some(library), None) = (fields.next(), fields.next(), fields.next(), fields.next()) else { continue };
+        if key != adapter {
+            continue;
+        }
+        let Ok(book_bytes) = count.parse::<u64>() else { continue };
+        let had_library = match library { "0" => false, "1" => true, _ => continue };
+        latest = Some(PreloadedBook { book_bytes, had_library });
+    }
+    latest
+}
+
+fn warmed_pipeline_count(pipelines: &Path) -> usize {
+    let Ok(text) = std::fs::read_to_string(pipelines.join("warm-done.txt")) else { return 0 };
+    text.lines()
+        .filter_map(|line| line.split_once(' ').map(|(_, name)| name))
+        .filter(|name| !name.is_empty())
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+
+/// Record the complete book after an all-pipeline preload. Failure to write
+/// this hint must not turn a successful preload into a failed one.
+pub(crate) fn record_preloaded_book() {
+    if let Err(error) = try_record_preloaded_book() {
+        println!("The preload finished, but its pipeline-book mark was not saved: {error:#}");
+    }
+}
+
+fn try_record_preloaded_book() -> Result<()> {
+    let cfg = darner_core::Config::load()?;
+    let pipelines = cfg.cache_dir.join("pipelines");
+    let book = pipelines.join("known-pipelines.bin");
+    let book_metadata = match std::fs::metadata(&book) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(|| format!("reading the pipeline book size from {}", book.display())),
+    };
+    if book_metadata.len() == 0 {
+        return Ok(());
+    }
+    let book_bytes = book_metadata.len();
+    let Some(adapter) = darner_hle::known_pipelines::adapter_dir_name() else { return Ok(()) };
+    let keep_old = std::env::var_os("DARNER_LIBRARY_KEEP_OLD").is_some_and(|value| value == "1");
+    let had_library = has_host_library(&host_library_root(&pipelines), &adapter, keep_old);
+    std::fs::create_dir_all(&pipelines)?;
+    let mut mark = std::fs::OpenOptions::new().create(true).append(true).open(pipelines.join(PRELOADED_PIPELINES))?;
+    writeln!(mark, "{adapter} {book_bytes} {}", u8::from(had_library))?;
+    Ok(())
 }
 
 /// Finds the title, puts the settings into the environment and names the
@@ -3199,7 +3322,7 @@ mod tests {
 
     #[test]
     fn play_keeps_the_storage_paths_when_resetting_switches() {
-        for name in ["DARNER_HOME", "DARNER_Home", "DARNER_CACHE_DIR", "DARNER_DATA_DIR"] {
+        for name in ["DARNER_HOME", "DARNER_Home", "DARNER_CACHE_DIR", "DARNER_LIBRARY_DIR", "DARNER_DATA_DIR"] {
             assert!(!stale_switch(name), "{name}");
         }
         assert!(!stale_switch("DARNER_KEEP_OLD_SHADERS"));
@@ -3237,16 +3360,35 @@ mod tests {
     }
 
     #[test]
-    fn a_book_without_made_pipelines_is_preloaded() {
+    fn pipeline_book_growth_triggers_another_preload() {
         let dir = std::env::temp_dir().join(format!("darner-needs-pipelines-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("adapters/gpu0")).unwrap();
-        // No book: nothing to make.
-        assert!(!needs_pipelines(&dir));
-        std::fs::write(dir.join("known-pipelines.bin"), [1u8; 8]).unwrap();
-        assert!(needs_pipelines(&dir));
-        std::fs::write(dir.join("adapters/gpu0/host-pipelines.bin"), [1u8; 8]).unwrap();
-        assert!(!needs_pipelines(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!needs_pipelines_for_book_bytes(&dir, &dir, "test-adapter", 0, false));
+        let book_path = dir.join("known-pipelines.bin");
+        std::fs::write(&book_path, [1u8; 8]).unwrap();
+        let book_bytes = std::fs::metadata(&book_path).unwrap().len();
+        assert!(needs_pipelines_for_book_bytes(&dir, &dir, "test-adapter", book_bytes, false));
+        std::fs::write(dir.join("host-pipelines.bin"), [1u8; 8]).unwrap();
+        std::fs::write(dir.join(PRELOADED_PIPELINES), format!("test-adapter {book_bytes} 1\n")).unwrap();
+        assert!(!needs_pipelines_for_book_bytes(&dir, &dir, "test-adapter", book_bytes, false));
+        std::fs::write(&book_path, [1u8; 9]).unwrap();
+        let grown_book_bytes = std::fs::metadata(&book_path).unwrap().len();
+        assert!(needs_pipelines_for_book_bytes(&dir, &dir, "test-adapter", grown_book_bytes, false));
+
+        // A scoped library from another translator is rejected by the runtime,
+        // even when a legacy library and a completed-preload mark also exist.
+        std::fs::write(dir.join(PRELOADED_PIPELINES), format!("test-adapter {grown_book_bytes} 1\n")).unwrap();
+        let scoped = dir.join("adapters/test-adapter");
+        std::fs::create_dir_all(&scoped).unwrap();
+        std::fs::write(scoped.join("host-pipelines.bin"), [1u8; 8]).unwrap();
+        assert!(needs_pipelines_for_book_bytes(&dir, &dir, "test-adapter", grown_book_bytes, false));
+        std::fs::write(scoped.join(HOST_LIBRARY_TRANSLATOR), "another translator").unwrap();
+        assert!(needs_pipelines_for_book_bytes(&dir, &dir, "test-adapter", grown_book_bytes, false));
+        assert!(!needs_pipelines_for_book_bytes(&dir, &dir, "test-adapter", grown_book_bytes, true));
+        let translator = darner_hle::modules::d3d12x::shader_translator_id().unwrap();
+        std::fs::write(scoped.join(HOST_LIBRARY_TRANSLATOR), translator).unwrap();
+        assert!(!needs_pipelines_for_book_bytes(&dir, &dir, "test-adapter", grown_book_bytes, false));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

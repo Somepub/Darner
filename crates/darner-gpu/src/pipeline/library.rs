@@ -726,13 +726,17 @@ fn device_adapter(device: &ID3D12Device) -> Option<DXGI_ADAPTER_DESC1> {
     }
 }
 
-fn adapter_dir(root: &Path, adapter: &DXGI_ADAPTER_DESC1) -> PathBuf {
+pub(super) fn adapter_dir_name(adapter: &DXGI_ADAPTER_DESC1) -> String {
     // A LUID identifies the device for a DXGI query, and can change after reboot.
     let kind = if adapter.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 { "software" } else { "hardware" };
-    root.join("adapters").join(format!(
+    format!(
         "{kind}-{:04x}-{:04x}-{:08x}-{:02x}",
         adapter.VendorId, adapter.DeviceId, adapter.SubSysId, adapter.Revision,
-    ))
+    )
+}
+
+fn adapter_dir(root: &Path, adapter: &DXGI_ADAPTER_DESC1) -> PathBuf {
+    root.join("adapters").join(adapter_dir_name(adapter))
 }
 
 fn read_scoped(dir: &Path) -> std::io::Result<Option<Blob>> {
