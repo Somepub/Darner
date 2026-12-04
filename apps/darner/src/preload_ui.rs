@@ -477,6 +477,13 @@ mod tests {
     }
 
     #[test]
+    fn a_file_start_line_with_no_shaders_yet_moves_the_window_to_step_one() {
+        let line = crate::translate::progress_line(0, (19, 35, 1_000, 3_760), 9.0);
+        let p = after(&[&line]);
+        assert_eq!((p.step, p.done, p.total), (1, 19, 35));
+    }
+
+    #[test]
     fn the_preloads_lines_are_read_as_steps_and_counts() {
         let p = after(&["25000 shaders in the cache, file 812 of 2410 (33 %, 41 % of bytes), 173 s"]);
         assert_eq!((p.step, p.done, p.total), (1, 812, 2410));

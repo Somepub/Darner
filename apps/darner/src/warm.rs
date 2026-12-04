@@ -503,6 +503,43 @@ fn spawn_library_worker<'scope, 'env>(
     Ok(())
 }
 
+/// `DARNER_PRELOAD_SAVE_EVERY=<seconds>` (default: off, saved once at the end): `into_library`
+/// also saves the host pipeline library every that many seconds while it works, so a pass
+/// stopped by Play now, Quit or a crash keeps what it made and the next start loads those
+/// pipelines instead of making them again. Seconds, not a pipeline count: a save writes the
+/// whole file (1 to 2 GB once warm) however few pipelines were added, so a time bounds the
+/// writing, where a count would write the same file more often through the quick pipelines.
+/// Anything that is not a whole number of seconds, and 0, is off; less than 30 is 30.
+fn save_every_from(value: Option<&str>) -> Option<Duration> {
+    const LEAST_S: u64 = 30;
+    let s: u64 = value?.trim().parse().ok()?;
+    (s > 0).then(|| Duration::from_secs(s.max(LEAST_S)))
+}
+
+/// Counts a library worker out when its thread ends, however it ends.
+struct WorkerGone<'a>(&'a AtomicUsize);
+
+impl Drop for WorkerGone<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Calls `save` every `every` while any worker is alive (`alive` > 0). The workers go on
+/// adding while it writes (the library's own lock holds their stores for the seconds it
+/// takes), and what a save leaves out the final one at the end takes.
+fn save_in_chunks(alive: &AtomicUsize, every: Duration, mut save: impl FnMut()) {
+    let tick = Duration::from_millis(500).min(every);
+    let mut last = Instant::now();
+    while alive.load(Ordering::Acquire) > 0 {
+        std::thread::sleep(tick);
+        if alive.load(Ordering::Acquire) > 0 && last.elapsed() >= every {
+            save();
+            last = Instant::now();
+        }
+    }
+}
+
 /// `darner preload`'s last step: the pipelines a run makes while it loads
 /// (the early list) and those that take a second or more, made again in this
 /// process and stored in the host pipeline library the runs load at their
@@ -533,11 +570,14 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
     println!("into the pipeline library: {} pipelines (loading and slow ones), {threads} threads", all.len());
     let began = Instant::now();
     let (count, made) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let (alive, save_every) = (AtomicUsize::new(0), save_every_from(std::env::var("DARNER_PRELOAD_SAVE_EVERY").ok().as_deref()));
     std::thread::scope(|s| -> Result<()> {
         for t in 0..threads {
             let these: Vec<usize> = all.iter().copied().skip(t).step_by(threads).collect();
-            let (count, made, total, dir) = (&count, &made, all.len(), &dir);
+            let (count, made, total, dir, alive) = (&count, &made, all.len(), &dir, &alive);
+            alive.fetch_add(1, Ordering::AcqRel);
             spawn_library_worker(s, t, move || {
+                let _gone = WorkerGone(alive);
                 known::make(dir, &these, |_, came| {
                     let Some((_, there)) = came else { return };
                     made.fetch_add(usize::from(there), Ordering::Relaxed);
@@ -547,6 +587,13 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
                     }
                 });
             })?;
+        }
+        if let Some(every) = save_every {
+            let alive = &alive;
+            std::thread::Builder::new()
+                .name("darner-pipelines-save".into())
+                .spawn_scoped(s, move || save_in_chunks(alive, every, known::keep_library))
+                .context("spawning the library saver")?;
         }
         Ok(())
     })?;
@@ -707,6 +754,37 @@ fn make(dir: &Path, these: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn save_every_is_off_unless_seconds() {
+        use super::save_every_from as f;
+        assert_eq!(f(None), None);
+        assert_eq!(f(Some("")), None);
+        assert_eq!(f(Some("0")), None);
+        assert_eq!(f(Some("soon")), None);
+        assert_eq!(f(Some("-5")), None);
+        assert_eq!(f(Some(" 120 ")), Some(Duration::from_secs(120)));
+        assert_eq!(f(Some("5")), Some(Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn chunk_saver_saves_while_workers_live_and_stops_after() {
+        let alive = AtomicUsize::new(1);
+        let saves = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            s.spawn(|| super::save_in_chunks(&alive, Duration::from_millis(20), || {
+                saves.fetch_add(1, Ordering::Relaxed);
+            }));
+            std::thread::sleep(Duration::from_millis(300));
+            alive.store(0, Ordering::Release);
+        });
+        assert!(saves.load(Ordering::Relaxed) >= 2);
+        let none = AtomicUsize::new(0);
+        super::save_in_chunks(&none, Duration::from_millis(1), || panic!("no workers, no save"));
+    }
+
     use super::*;
     use std::thread;
 

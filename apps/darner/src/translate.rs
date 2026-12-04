@@ -554,7 +554,7 @@ fn precompile_visits_each_source_once_and_singletons_stay_on_the_caller() {
 
 /// `precompile`'s progress: the file being worked on out of all of them, and the bytes of
 /// the files before it out of all their bytes.
-fn progress_line(shaders: usize, at: (usize, usize, u64, u64), secs: f64) -> String {
+pub(crate) fn progress_line(shaders: usize, at: (usize, usize, u64, u64), secs: f64) -> String {
     let (file, files, bytes_before, total_bytes) = at;
     format!(
         "{shaders} shaders in the cache, file {file} of {files} ({} %, {} % of bytes), {secs:.0} s",
@@ -593,6 +593,9 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     for (index, (path, len)) in files.iter().enumerate() {
         let at = (index + 1, files.len(), bytes_before, total_bytes);
         bytes_before += len;
+        // Before the read: the first files hold no shaders, so the count of shaders alone
+        // printed nothing for the first 15 to 20 s and the preload window looked stuck.
+        println!("{}", progress_line(done.load(Ordering::Relaxed), at, started.elapsed().as_secs_f64()));
         let Ok(data) = std::fs::read(path) else {
             continue;
         };
