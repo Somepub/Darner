@@ -2774,9 +2774,19 @@ pub(crate) struct QueueBatch {
 /// The batch size for [QueueBatch]: ops accumulated before the texture
 /// queue's lock is taken. `DARNER_QUEUE_BATCH_MAX=N` (1-4096; default 64)
 /// raises it to reduce lock acquisitions in descriptor-mirror loops.
+/// `DARNER_QUEUE_BATCH=0` flushes each operation, matching the texture-pass
+/// batching switch so its off setting compares both paths against per-slot updates.
 fn queue_batch_max() -> usize {
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
+    if !crate::toggled!("DARNER_QUEUE_BATCH") {
+        return 1;
+    }
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
+        #[cfg(not(any(feature = "diagnostics", feature = "ab")))]
+        if !crate::toggled!("DARNER_QUEUE_BATCH") {
+            return 1;
+        }
         std::env::var("DARNER_QUEUE_BATCH_MAX")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
