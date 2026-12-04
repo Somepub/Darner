@@ -395,7 +395,7 @@
     "menu.setting.title_slow_spread": "SPREAD SLOW-CORE WORKERS",
     "menu.setting.title_slow_spread.help.1": "NEEDS CPU PLACEMENT=FAST; LETS WORKER POOLS USE ALL SLOW CORES.",
     "menu.setting.title_slow_spread.help.2": "CORE ULTRA 7 265KF: MEDIAN FRAME TIME -5.3% IN TWO 5-MIN RUNS.",
-    "menu.setting.title_slow_spread.help.3": "OTHER CPUS NOT MEASURED. RESTART TO APPLY.",
+    "menu.setting.title_slow_spread.help.3": "ON IN NVIDIA LAUNCHER. OTHER CPUS UNTESTED; RESTART.",
     "menu.setting.pipeline_hits_first": "QUICK SHADER BUILDS FIRST",
     "menu.setting.pipeline_hits_first.help.1": "BUILDS THE QUICKER OF KNOWN SLOW SHADERS FIRST.",
     "menu.setting.pipeline_hits_first.help.2": "FAST LIBRARY LOADS ONCE WAITED 12-21 S BEHIND LONG BUILDS.",

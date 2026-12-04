@@ -163,6 +163,8 @@ $settings = @{
     DARNER_TEXSPK_PASS_MS = '8'; DARNER_PASSES_HOT = '1'; DARNER_HELPER_PRIORITY = '1'
     # Keep spinning game workers below the submitter and helpers, as `darner play` does (#199).
     DARNER_TITLE_PRIORITY_MAX = '0'
+    # With the fast-core placement default, spread title worker groups across slow cores; Core Ultra 7 265KF A/B: -5.3% median frame time.
+    DARNER_TITLE_SLOW_SPREAD = '1'
     # Light without the title's ray tracing: an estimate of indirect light and of reflections
     DARNER_AMBIENT = '0.8'
     # Pixel programs keep the console's early depth test
