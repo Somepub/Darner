@@ -611,6 +611,8 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_THIN", label: "menu.setting.thin_lists", values: ON_UNSET, live: false },
     Item { var: "DARNER_JOIN_PARTS", label: "menu.setting.join_parts", values: &[("8", "8"), ("", "menu.option.join_parts.default")], live: false },
     Item { var: "DARNER_ASYNC_SUBMIT", label: "menu.setting.async_submit", values: UNSET_ON, live: false },
+    // Keep the frame's heap-buffer refreshes ahead of lists that read them; off is a CPU A/B.
+    Item { var: "DARNER_THIN_HEAP_ORDER", label: "menu.setting.thin_heap_order", values: &[("", "menu.value.on"), ("0", "menu.value.off")], live: false },
     // Keep this experiment off until a game run establishes its performance impact.
     Item { var: "DARNER_LIST_SUMMARY", label: "menu.setting.list_summary", values: UNSET_ON, live: false },
     // Ask ahead for queued submissions' write-watch pages on a helper thread.
@@ -1009,6 +1011,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "menu.setting.async_submit.help.1",
             "menu.setting.async_submit.help.2",
             "",
+        ],
+        "DARNER_THIN_HEAP_ORDER" => [
+            "menu.setting.thin_heap_order.help.1",
+            "menu.setting.thin_heap_order.help.2",
+            "menu.setting.thin_heap_order.help.3",
         ],
         MFG => ABOUT_MFG,
         FORCE_MFG => ABOUT_FORCE_MFG,
