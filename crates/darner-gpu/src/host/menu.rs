@@ -630,6 +630,8 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_AUTO_SWITCHES", label: "menu.setting.auto_switches", values: UNSET_ON, live: false },
     // The slow-core spread measured faster only with the title's processor numbers mapped fast-first.
     Item { var: "DARNER_TITLE_AFFINITY", label: "menu.setting.title_affinity", values: &[("fast", "menu.option.title_affinity.fast"), ("free", "menu.option.title_affinity.free"), ("keep", "menu.option.title_affinity.keep")], live: false },
+    // Keep spinning title workers below the submitter and helpers; time-critical audio is exempt.
+    Item { var: "DARNER_TITLE_PRIORITY_MAX", label: "menu.setting.title_priority_max", values: &[("", "menu.option.title_priority_max.uncapped"), ("0", "menu.option.title_priority_max.normal")], live: false },
     Item { var: "DARNER_TITLE_SLOW_SPREAD", label: "menu.setting.title_slow_spread", values: UNSET_ON, live: false },
     // Let quick cache loads finish ahead of long compiles in the slow pipeline queue.
     Item { var: "DARNER_PIPELINE_HITS_FIRST", label: "menu.setting.pipeline_hits_first", values: UNSET_ON, live: false },
@@ -1057,6 +1059,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "menu.setting.title_affinity.help.1",
             "menu.setting.title_affinity.help.2",
             "menu.setting.title_affinity.help.3",
+        ],
+        "DARNER_TITLE_PRIORITY_MAX" => [
+            "menu.setting.title_priority_max.help.1",
+            "menu.setting.title_priority_max.help.2",
+            "menu.setting.title_priority_max.help.3",
         ],
         "DARNER_TITLE_SLOW_SPREAD" => [
             "menu.setting.title_slow_spread.help.1",
