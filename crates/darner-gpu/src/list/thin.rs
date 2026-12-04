@@ -108,6 +108,8 @@ pub(super) struct Front {
     here: bool,
     /// Where in `words` the call [`Self::put`] wrote last begins.
     last: Option<usize>,
+    /// The process-wide, restart-only coalescing setting, copied at `begin`.
+    coalesce: bool,
 }
 
 impl Drop for Front {
@@ -132,6 +134,7 @@ impl Front {
     /// Begins a recording, with `pipeline` bound.
     pub(super) fn begin(&mut self, kind: u32, pipeline: This) {
         self.leave();
+        self.coalesce = coalesce();
         let recording = Arc::new(Recording::new(kind));
         {
             let mut live = held(&LIVE);
@@ -194,7 +197,7 @@ impl Front {
         // Most operations cannot be coalesced; keep their hot path off the cached switch.
         if op <= Plain::SET_PIPELINE as u64
             && self.last.is_some()
-            && coalesce()
+            && self.coalesce
             && repeats(&self.words, self.last, op, args)
         {
             REPEATS.fetch_add(1, Relaxed);
