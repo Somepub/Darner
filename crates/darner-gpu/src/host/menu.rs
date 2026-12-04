@@ -622,6 +622,8 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_THIN_HEAP_ORDER", label: "menu.setting.thin_heap_order", values: &[("", "menu.value.on"), ("0", "menu.value.off")], live: false },
     // Keep this experiment off until a game run establishes its performance impact.
     Item { var: "DARNER_LIST_SUMMARY", label: "menu.setting.list_summary", values: UNSET_ON, live: false },
+    // Dynamic slots belong only to their unsubmitted list; skip their staging copy (off until tested).
+    Item { var: "DARNER_DIRECT_DYNAMIC_CBV", label: "menu.setting.direct_dynamic_cbv", values: UNSET_ON, live: false },
     // Ask ahead for queued submissions' write-watch pages on a helper thread.
     Item { var: "DARNER_ASK_LINE", label: "menu.setting.ask_line", values: UNSET_ON, live: false },
     // Find dirty pages without resetting them in the caller; a helper resets behind it.
